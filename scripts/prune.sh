@@ -17,7 +17,7 @@
 #   - imagem em uso nunca sai, venha de onde vier;
 #   - imagens de terceiros sem uso há mais de UNUSED_HOURS;
 #   - contêineres parados há mais de STOPPED_HOURS (levam junto o log e a camada de escrita);
-#   - cache do BuildKit limitado a BUILD_CACHE_MAX (os mais antigos saem primeiro).
+#   - cache do BuildKit sem uso há mais de BUILD_CACHE_HOURS, e limitado a BUILD_CACHE_MAX.
 set -euo pipefail
 
 KEEP_LOCAL="${KEEP_LOCAL:-5}"
@@ -25,6 +25,7 @@ KEEP_PUSHED="${KEEP_PUSHED:-3}"
 UNUSED_HOURS="${UNUSED_HOURS:-168}"
 STOPPED_HOURS="${STOPPED_HOURS:-48}"
 BUILD_CACHE_MAX="${BUILD_CACHE_MAX:-10GB}"
+BUILD_CACHE_HOURS="${BUILD_CACHE_HOURS:-24}"
 
 echo "== antes"; docker system df
 
@@ -64,6 +65,12 @@ docker image prune -af \
 # Contêiner parado ainda ocupa o log e a camada de escrita dele.
 docker container prune -f --filter "until=${STOPPED_HOURS}h"
 
-docker buildx prune -f --max-used-space "$BUILD_CACHE_MAX"
+# Cache do BuildKit. O `-a` é obrigatório: sem ele o buildx só tira registro solto, e o cache dos
+# builds anteriores (as camadas do pnpm install e do vite de cada deploy) nunca saía. Em 25/11/2026
+# eram 79,9 GB de 8 dias e o disco da hel1 bateu 100%: o banco do Woodpecker não gravava e todo
+# pipeline morria logo depois do deps. Com `-a`, o teto por tamanho (--max-used-space) não tirou
+# nada nessa versão (buildx 0.36.1); a idade tirou 44 GB. Fica a idade e, por cima, o teto.
+docker buildx prune -af --filter "until=${BUILD_CACHE_HOURS}h"
+docker buildx prune -af --max-used-space "$BUILD_CACHE_MAX"
 
 echo "== depois"; docker system df
