@@ -140,6 +140,7 @@ cmd_pair() {
 cmd_status() {
   require_files
   api GET /session/status session | safe status
+  api GET /session/hmac/config session | safe hmac-status
   api GET /admin/users admin | safe users
 }
 
@@ -148,7 +149,9 @@ cmd_webhook() {
   # HMAC antes do webhook: a primeira entrega já sai assinada. Esta chave só existe na hel1
   # (WuzAPI -> relay); a da POC é outra (relay -> POC).
   api POST /session/hmac/config session '{"hmac_key":"__WUZAPI_RELAY_IN_HMAC_KEY__"}' | safe hmac
-  api POST /webhook session "{\"webhook\":\"${RELAY_URL}\",\"events\":[\"Message\"]}" | safe webhook
+  # O campo é `webhookurl` (handlers.go SetWebhook). O spec.yml da 1.0.9 diz `webhook`, e com ele
+  # a WuzAPI grava a URL vazia sem dar erro.
+  api POST /webhook session "{\"webhookurl\":\"${RELAY_URL}\",\"events\":[\"Message\"]}" | safe webhook
 }
 
 cmd_webhook_off() {

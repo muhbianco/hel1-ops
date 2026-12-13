@@ -83,3 +83,19 @@ def test_non_json_prints_only_its_size():
     out = "\n".join(summarize("status", f"<html>{TOKEN}</html>"))
     assert TOKEN not in out
     assert "nao-JSON" in out
+
+
+def test_error_message_from_respond_is_shown():
+    out = joined("pair", {"code": 400, "success": False, "error": "already paired"})
+    assert "erro=already paired" in out
+
+
+def test_unwrapped_details_answer_is_shown():
+    out = joined("hmac", {"Details": "HMAC configuration saved successfully"})
+    assert "success=True" in out and "HMAC configuration saved" in out
+
+
+def test_hmac_status_never_echoes_the_value():
+    assert joined("hmac-status", {"hmac_key": "***"}) == "hmac_configurado=True"
+    assert joined("hmac-status", {"hmac_key": ""}) == "hmac_configurado=False"
+    assert TOKEN not in joined("hmac-status", {"hmac_key": TOKEN})

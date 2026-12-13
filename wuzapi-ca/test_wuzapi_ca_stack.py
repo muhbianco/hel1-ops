@@ -83,3 +83,9 @@ def test_script_finds_the_wuzapi_container_by_exact_service_name():
     script = (pathlib.Path(__file__).resolve().parent / "wuzapi-ca.sh").read_text(encoding="utf-8")
     assert "label=com.docker.swarm.service.name=${SERVICE}" in script
     assert '--filter "name=' not in script
+
+
+def test_webhook_uses_the_field_the_handler_reads():
+    # spec.yml says `webhook`; SetWebhook decodes `webhookurl` and silently stores "" otherwise.
+    script = (pathlib.Path(__file__).resolve().parent / "wuzapi-ca.sh").read_text(encoding="utf-8")
+    assert '\\"webhookurl\\"' in script

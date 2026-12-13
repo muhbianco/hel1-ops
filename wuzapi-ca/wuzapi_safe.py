@@ -37,7 +37,16 @@ def summarize(mode: str, raw: str) -> list[str]:
         return [f"resposta nao-JSON ({len(raw)} bytes)"]
     if not isinstance(doc, dict):
         return [f"resposta inesperada ({type(doc).__name__})"]
+    if mode == "hmac-status":
+        # GET /session/hmac/config answers without the envelope: {"hmac_key": "" | "***"}.
+        return [f"hmac_configurado={bool(doc.get('hmac_key'))}"]
+    if "data" not in doc and "success" not in doc:
+        # Some 1.0.9 handlers (respondWithJSON) skip the envelope: {"Details": "..."}.
+        doc = {"success": "error" not in doc, "code": None, "data": doc}
     ok, code, data = doc.get("success"), doc.get("code"), doc.get("data")
+    if ok is False:
+        # Respond() puts the error message in `error`, not `data`.
+        return [f"success=False code={code} erro={_error_text(doc.get('error'))}"]
 
     if mode == "users":
         rows = data if isinstance(data, list) else []
