@@ -67,8 +67,11 @@ cmd_env() {
   echo "chaves em $SESSION_ENV: $(cut -d= -f1 "$SESSION_ENV" | paste -sd' ')"
 }
 
+# Pelo label do Swarm, que compara o nome inteiro. `--filter name=` é regex por substring:
+# `wuzapi-ca_wuzapi-ca.` casava também com `wuzapi-ca_wuzapi-ca-relay.1...` (o "." é qualquer
+# caractere) e o script chamava o relay, que não tem curl.
 container_id() {
-  docker ps -q --filter "name=${SERVICE}." --filter status=running | head -n1
+  docker ps -q --filter "label=com.docker.swarm.service.name=${SERVICE}" --filter status=running | head -n1
 }
 
 # Troca os marcadores __WUZAPI_TOKEN__ / __WUZAPI_RELAY_IN_HMAC_KEY__ do corpo pelos valores dos

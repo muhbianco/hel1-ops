@@ -76,3 +76,10 @@ def test_images_are_pinned():
     assert len(images) == 2
     for image in images:
         assert ":" in image and not image.endswith(":latest")
+
+
+def test_script_finds_the_wuzapi_container_by_exact_service_name():
+    # `docker ps --filter name=` is a substring regex: it also matched the relay container.
+    script = (pathlib.Path(__file__).resolve().parent / "wuzapi-ca.sh").read_text(encoding="utf-8")
+    assert "label=com.docker.swarm.service.name=${SERVICE}" in script
+    assert '--filter "name=' not in script
