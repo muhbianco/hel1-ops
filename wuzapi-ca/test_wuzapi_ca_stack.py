@@ -41,11 +41,38 @@ def test_service_name_does_not_shadow_the_main_wuzapi_alias():
     assert not re.search(r"^  wuzapi:\s*$", STACK, re.M)
 
 
-def test_log_level_does_not_print_session_tokens():
-    level = re.search(r"^\s*LOG_LEVEL:\s*(\S+)", STACK, re.M)
-    assert level and level.group(1).strip("\"'") in {"warn", "error"}
+def service_block(name: str) -> str:
+    match = re.search(rf"^  {re.escape(name)}:\n(.*?)(?=^  \S|^\S)", STACK, re.M | re.S)
+    assert match, name
+    return match.group(1)
 
 
-def test_image_is_pinned():
-    image = re.search(r"^\s*image:\s*(\S+)", STACK, re.M).group(1)
-    assert ":" in image and not image.endswith(":latest")
+def test_wuzapi_does_not_download_media():
+    assert 'command: ["-skipmedia"]' in service_block("wuzapi-ca")
+
+
+def test_relay_is_private_and_has_no_route():
+    relay = service_block("wuzapi-ca-relay")
+    assert "traefik." not in relay
+    assert "chatbot-net" not in relay
+    assert "ports:" not in relay
+
+
+def test_relay_fails_closed_by_default():
+    relay = service_block("wuzapi-ca-relay")
+    assert "RELAY_TARGET_URL: ${WUZAPI_CA_TARGET_URL:-}" in relay
+    assert "RELAY_ALLOWED_PHONES: ${WUZAPI_CA_ALLOWED_PHONES:-}" in relay
+
+
+def test_webhook_can_only_point_at_the_relay():
+    script = (pathlib.Path(__file__).resolve().parent / "wuzapi-ca.sh").read_text(encoding="utf-8")
+    assert "RELAY_URL=http://wuzapi-ca-relay:8080/hook" in script
+    body = script.split("cmd_webhook() {", 1)[1].split("\n}\n", 1)[0]
+    assert "${1" not in body and "$1" not in body, "no URL argument: the relay cannot be bypassed"
+
+
+def test_images_are_pinned():
+    images = re.findall(r"^\s*image:\s*(\S+)", STACK, re.M)
+    assert len(images) == 2
+    for image in images:
+        assert ":" in image and not image.endswith(":latest")

@@ -18,11 +18,20 @@
 # Webhook, HMAC, pareamento e logout ficam fora da rota: só o script, de dentro da hel1. Com o
 # token vazado, de fora não se troca o webhook nem se lê nada da conta.
 #
+# Saída: o webhook da sessão aponta para o `wuzapi-ca-relay` (relay/relay.py), na rede privada da
+# stack, nunca direto para a POC. A 1.0.9 não filtra remetente, e o número é o pessoal do dono:
+# sem o relay, toda mensagem de contato e de grupo dele sairia para o servidor da POC. O relay só
+# deixa sair conversa 1:1 com número da lista (`WUZAPI_CA_ALLOWED_PHONES`), por HTTPS com
+# certificado conferido (o cliente de webhook da 1.0.9 usa InsecureSkipVerify) e reassinada com a
+# chave que a POC tem. Lista ou destino vazio: nada sai.
+#
 # Segredos via ${VAR} no Env do Portainer, vindos de /root/.wuzapi-ca.env (gerado pelo script):
 #   WUZAPI_ADMIN_TOKEN, WUZAPI_GLOBAL_ENCRYPTION_KEY (32 caracteres), WUZAPI_GLOBAL_HMAC_KEY
 #
-# LOG_LEVEL=warn de propósito: a 1.0.9 escreve o token da sessão em INFO ("Connect to Whatsapp on
-# startup", "QR Pair Success", "User information set" em wmiau.go), e esse log aparece no Portainer.
+# Log: a 1.0.9 não tem nível de log (nenhum flag nem env; `LOG_LEVEL` é ignorado) e escreve o token
+# da sessão a cada start e pareamento ("Connect to Whatsapp on startup", "QR Pair Success" em
+# wmiau.go). O log só é lido por root e pelo Portainer, que já guardam o Env com o token de admin.
+# Nunca despejar esse log: contar com `grep -c`.
 # =============================================================================
 
 version: "3.8"
@@ -39,6 +48,9 @@ services:
   wuzapi-ca:
     logging: *logging
     image: asternic/wuzapi:1.0.9
+    # Vai depois do ENTRYPOINT da imagem. Sem baixar mídia: a POC só lê texto, e a mídia de cada
+    # mensagem de grupo do dono seria baixada e embutida em base64 à toa.
+    command: ["-skipmedia"]
     environment:
       WUZAPI_ADMIN_TOKEN: ${WUZAPI_ADMIN_TOKEN:?WUZAPI_ADMIN_TOKEN obrigatorio}
       WUZAPI_GLOBAL_ENCRYPTION_KEY: ${WUZAPI_GLOBAL_ENCRYPTION_KEY:?WUZAPI_GLOBAL_ENCRYPTION_KEY obrigatorio}
@@ -51,7 +63,6 @@ services:
       WEBHOOK_RETRY_ENABLED: "true"
       WEBHOOK_RETRY_COUNT: "3"
       WEBHOOK_RETRY_DELAY_SECONDS: "5"
-      LOG_LEVEL: warn
       WUZAPI_MEDIA_TMPDIR: /app/tmp
       WUZAPI_MEDIA_CONCURRENCY: "1"
     volumes:
@@ -59,6 +70,7 @@ services:
       - wuzapi_ca_tmp:/app/tmp
     networks:
       - chatbot-net
+      - relay
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health || exit 1"]
       interval: 30s
@@ -98,9 +110,36 @@ services:
         - traefik.http.middlewares.wuzapi_ca_headers.headers.customFrameOptionsValue=DENY
         - traefik.http.middlewares.wuzapi_ca_headers.headers.customResponseHeaders.X-Robots-Tag=noindex, nofollow
 
+  # Filtro entre a WuzAPI e a POC. Só na rede da stack: ninguém de fora fala com ele.
+  wuzapi-ca-relay:
+    logging: *logging
+    image: muhrilobianco/wuzapi-ca-relay:${WUZAPI_CA_RELAY_TAG:?WUZAPI_CA_RELAY_TAG obrigatorio}
+    environment:
+      RELAY_IN_HMAC_KEY: ${WUZAPI_RELAY_IN_HMAC_KEY:?WUZAPI_RELAY_IN_HMAC_KEY obrigatorio}
+      RELAY_OUT_HMAC_KEY: ${WUZAPI_RELAY_OUT_HMAC_KEY:?WUZAPI_RELAY_OUT_HMAC_KEY obrigatorio}
+      # Vazios = nada sai. URL só https://. Lista: telefones com DDI e DDD, separados por vírgula.
+      RELAY_TARGET_URL: ${WUZAPI_CA_TARGET_URL:-}
+      RELAY_ALLOWED_PHONES: ${WUZAPI_CA_ALLOWED_PHONES:-}
+      TZ: America/Sao_Paulo
+    networks:
+      - relay
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+      update_config:
+        order: start-first
+      resources:
+        limits:
+          cpus: "0.10"
+          memory: 64M
+
 networks:
   chatbot-net:
     external: true
+  relay:
+    driver: overlay
 
 volumes:
   wuzapi_ca_data:

@@ -9,8 +9,10 @@
 #   wuzapi-ca.sh create-session      cria a sessão (usuário da WuzAPI) com o token do arquivo
 #   wuzapi-ca.sh pair <telefone>     conecta e pede o código de pareamento por número
 #   wuzapi-ca.sh status              conexão, login e um resumo da sessão (sem token)
-#   wuzapi-ca.sh webhook <url>       grava o HMAC da sessão e liga o webhook (só evento Message)
-#   wuzapi-ca.sh webhook-off         desliga o webhook: para de mandar mensagens para a POC
+#   wuzapi-ca.sh webhook             grava o HMAC da sessão e aponta o webhook para o relay
+#                                    (só evento Message). Não aceita URL: a POC só recebe pelo
+#                                    relay, que filtra pela lista (WUZAPI_CA_ALLOWED_PHONES)
+#   wuzapi-ca.sh webhook-off         desliga o webhook: nada mais sai da WuzAPI
 #   wuzapi-ca.sh logout              desfaz o pareamento (o aparelho some do celular)
 #
 # O que a POC põe no .env dela (WUZAPI_TOKEN, WUZAPI_HMAC_KEY) está em
@@ -21,6 +23,7 @@ STACK_ENV=${STACK_ENV:-/root/.wuzapi-ca.env}
 SESSION_ENV=${SESSION_ENV:-/root/.wuzapi-ca-session.env}
 SERVICE=${SERVICE:-wuzapi-ca_wuzapi-ca}
 SESSION_NAME=${SESSION_NAME:-poc-nf}
+RELAY_URL=http://wuzapi-ca-relay:8080/hook
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 die() {
@@ -29,7 +32,8 @@ die() {
 }
 
 usage() {
-  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+  # O cabeçalho de comentários, até a primeira linha que não é comentário.
+  awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
   exit 2
 }
 
@@ -50,8 +54,15 @@ cmd_env() {
   # A WuzAPI exige exatamente 32 caracteres: 16 bytes em hex.
   ensure_key "$STACK_ENV" WUZAPI_GLOBAL_ENCRYPTION_KEY 16
   ensure_key "$STACK_ENV" WUZAPI_GLOBAL_HMAC_KEY 32
+  ensure_key "$STACK_ENV" WUZAPI_RELAY_IN_HMAC_KEY 32
   ensure_key "$SESSION_ENV" WUZAPI_TOKEN 32
   ensure_key "$SESSION_ENV" WUZAPI_HMAC_KEY 32
+  # O relay assina para a POC com a mesma chave que a POC recebe no .env dela (WUZAPI_HMAC_KEY):
+  # uma fonte só, o arquivo da sessão. Copiado aqui no host, sem imprimir.
+  if ! grep -q '^WUZAPI_RELAY_OUT_HMAC_KEY=.' "$STACK_ENV"; then
+    printf 'WUZAPI_RELAY_OUT_HMAC_KEY=%s\n' "$(sed -n 's/^WUZAPI_HMAC_KEY=//p' "$SESSION_ENV")" >>"$STACK_ENV"
+    echo "  + WUZAPI_RELAY_OUT_HMAC_KEY ($STACK_ENV, = WUZAPI_HMAC_KEY da sessão)"
+  fi
   echo "chaves em $STACK_ENV: $(cut -d= -f1 "$STACK_ENV" | paste -sd' ')"
   echo "chaves em $SESSION_ENV: $(cut -d= -f1 "$SESSION_ENV" | paste -sd' ')"
 }
@@ -60,16 +71,15 @@ container_id() {
   docker ps -q --filter "name=${SERVICE}." --filter status=running | head -n1
 }
 
-# Troca os marcadores __WUZAPI_TOKEN__ / __WUZAPI_HMAC_KEY__ do corpo pelos valores do arquivo.
-# Os valores são hex (sem caractere especial de sed) e só existem no pipe.
+# Troca os marcadores __WUZAPI_TOKEN__ / __WUZAPI_RELAY_IN_HMAC_KEY__ do corpo pelos valores dos
+# arquivos. Lê só as duas chaves (sem `source`: uma linha mal escrita no arquivo viraria comando).
+# Os valores são hex, sem caractere especial de sed, e só existem no pipe.
 render() {
-  (
-    set -a
-    # shellcheck source=/dev/null
-    . "$SESSION_ENV"
-    set +a
-    sed -e "s|__WUZAPI_TOKEN__|${WUZAPI_TOKEN:?}|g" -e "s|__WUZAPI_HMAC_KEY__|${WUZAPI_HMAC_KEY:?}|g"
-  )
+  local token in_key
+  token=$(sed -n 's/^WUZAPI_TOKEN=//p' "$SESSION_ENV")
+  in_key=$(sed -n 's/^WUZAPI_RELAY_IN_HMAC_KEY=//p' "$STACK_ENV")
+  [ -n "$token" ] && [ -n "$in_key" ] || die "chave faltando: rode '$0 env'"
+  sed -e "s|__WUZAPI_TOKEN__|${token}|g" -e "s|__WUZAPI_RELAY_IN_HMAC_KEY__|${in_key}|g"
 }
 
 # api <método> <caminho> <admin|session> [corpo JSON]
@@ -131,12 +141,11 @@ cmd_status() {
 }
 
 cmd_webhook() {
-  local target=${1:-}
-  [[ "$target" =~ ^https?://[^[:space:]\"]+$ ]] || die "URL inválida"
   require_files
-  # HMAC antes do webhook: a primeira entrega já sai assinada.
-  api POST /session/hmac/config session '{"hmac_key":"__WUZAPI_HMAC_KEY__"}' | safe hmac
-  api POST /webhook session "{\"webhook\":\"${target}\",\"events\":[\"Message\"]}" | safe webhook
+  # HMAC antes do webhook: a primeira entrega já sai assinada. Esta chave só existe na hel1
+  # (WuzAPI -> relay); a da POC é outra (relay -> POC).
+  api POST /session/hmac/config session '{"hmac_key":"__WUZAPI_RELAY_IN_HMAC_KEY__"}' | safe hmac
+  api POST /webhook session "{\"webhook\":\"${RELAY_URL}\",\"events\":[\"Message\"]}" | safe webhook
 }
 
 cmd_webhook_off() {
@@ -154,7 +163,7 @@ case "${1:-}" in
   create-session) cmd_create_session ;;
   pair) cmd_pair "${2:-}" ;;
   status) cmd_status ;;
-  webhook) cmd_webhook "${2:-}" ;;
+  webhook) cmd_webhook ;;
   webhook-off) cmd_webhook_off ;;
   logout) cmd_logout ;;
   *) usage ;;
