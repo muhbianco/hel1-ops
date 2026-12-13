@@ -1,0 +1,85 @@
+"""The filter is the only thing between the WuzAPI's answers (tokens included) and the chat."""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+from wuzapi_safe import summarize  # noqa: E402
+
+TOKEN = "tok3n-d0-n0t-print-a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"
+SECRET_QUERY = "s3cr3t-in-query"
+
+
+def joined(mode: str, payload: object) -> str:
+    return "\n".join(summarize(mode, json.dumps(payload)))
+
+
+def test_admin_list_never_prints_tokens_or_query():
+    payload = {
+        "code": 200,
+        "success": True,
+        "data": [
+            {
+                "id": "bec45bb93cbd24cbec32941ec3c93a12",
+                "name": "poc-nf",
+                "token": TOKEN,
+                "jid": "558499998888:12@s.whatsapp.net",
+                "webhook": f"https://user:{SECRET_QUERY}@poc.example/hook?k={SECRET_QUERY}",
+                "connected": True,
+                "loggedIn": True,
+                "events": "Message",
+                "qrcode": "data:image/png;base64,AAAA",
+                "s3_secret_key": SECRET_QUERY,
+            }
+        ],
+    }
+    out = joined("users", payload)
+    assert TOKEN not in out
+    assert SECRET_QUERY not in out
+    assert "558499998888" not in out
+    assert "sessao=poc-nf" in out
+    assert "webhook=https://poc.example/hook" in out
+
+
+def test_create_response_echoes_token_but_filter_drops_it():
+    payload = {"code": 201, "success": True, "data": {"id": "x", "name": "poc-nf", "token": TOKEN}}
+    out = joined("create", payload)
+    assert TOKEN not in out
+    assert "'name': 'poc-nf'" in out
+
+
+def test_connect_response_drops_jid_and_webhook_query():
+    payload = {
+        "code": 200,
+        "success": True,
+        "data": {
+            "details": "Connected!",
+            "events": "Message",
+            "jid": "558499998888.0:53@s.whatsapp.net",
+            "webhook": f"https://poc.example/hook?request={SECRET_QUERY}",
+        },
+    }
+    out = joined("connect", payload)
+    assert SECRET_QUERY not in out
+    assert "558499998888" not in out
+    assert "Connected!" in out
+
+
+def test_pairing_code_is_the_one_value_that_gets_out():
+    out = joined("pair", {"code": 200, "success": True, "data": {"LinkingCode": "9H3J-H3J8"}})
+    assert "LinkingCode=9H3J-H3J8" in out
+
+
+def test_error_object_is_never_echoed_whole():
+    out = joined("pair", {"code": 500, "success": False, "data": {"token": TOKEN}})
+    assert TOKEN not in out
+
+
+def test_non_json_prints_only_its_size():
+    out = "\n".join(summarize("status", f"<html>{TOKEN}</html>"))
+    assert TOKEN not in out
+    assert "nao-JSON" in out

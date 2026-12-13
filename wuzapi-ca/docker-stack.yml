@@ -1,0 +1,107 @@
+# =============================================================================
+# WuzAPI da POC do assistente de NFS-e (cliente externo) — Stack Portainer na hel1
+# Fonte: hel1-ops@main  |  YAML: wuzapi-ca/docker-stack.yml  |  Operação: wuzapi-ca/wuzapi-ca.sh
+#
+# Instância SEPARADA da `wuzapi` (muconnect), de propósito:
+#   - a principal guarda a sessão `megapromooz` (o robô do SESI manda WhatsApp por ela) e as
+#     sessões do modo expor; ela continua só na `chatbot-net`, sem rota pública;
+#   - o número pessoal do dono já está pareado lá. A 1.0.9 grava `users.jid` sem o número do
+#     aparelho e, no restart, pega o PRIMEIRO aparelho do número (`resolveDeviceStore`, fallback
+#     por "account key"). Duas sessões do mesmo número na mesma instância disputariam o mesmo
+#     aparelho depois do próximo restart. Aqui o banco é outro, então o 2º aparelho não colide;
+#   - o token desta sessão vai para um servidor de terceiro. Vazou, revoga-se aqui sem mexer na
+#     principal.
+#
+# Exposição: uma rota só, fechada por padrão (`WUZAPI_CA_EXPOSE`), e quando aberta aceita só
+#   - o IP do servidor da POC (ClientIP; as portas do Traefik são `mode: host`, o IP é o real);
+#   - envio (`/chat/send/*`) e `/session/status`.
+# Webhook, HMAC, pareamento e logout ficam fora da rota: só o script, de dentro da hel1. Com o
+# token vazado, de fora não se troca o webhook nem se lê nada da conta.
+#
+# Segredos via ${VAR} no Env do Portainer, vindos de /root/.wuzapi-ca.env (gerado pelo script):
+#   WUZAPI_ADMIN_TOKEN, WUZAPI_GLOBAL_ENCRYPTION_KEY (32 caracteres), WUZAPI_GLOBAL_HMAC_KEY
+#
+# LOG_LEVEL=warn de propósito: a 1.0.9 escreve o token da sessão em INFO ("Connect to Whatsapp on
+# startup", "QR Pair Success", "User information set" em wmiau.go), e esse log aparece no Portainer.
+# =============================================================================
+
+version: "3.8"
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  # Nome diferente de `wuzapi` de propósito: na `chatbot-net` o nome curto do serviço vira alias
+  # de DNS, e `http://wuzapi:8080` (api-agents, megapromooz, sesi-vagas) passaria a cair nas duas.
+  wuzapi-ca:
+    logging: *logging
+    image: asternic/wuzapi:1.0.9
+    environment:
+      WUZAPI_ADMIN_TOKEN: ${WUZAPI_ADMIN_TOKEN:?WUZAPI_ADMIN_TOKEN obrigatorio}
+      WUZAPI_GLOBAL_ENCRYPTION_KEY: ${WUZAPI_GLOBAL_ENCRYPTION_KEY:?WUZAPI_GLOBAL_ENCRYPTION_KEY obrigatorio}
+      WUZAPI_GLOBAL_HMAC_KEY: ${WUZAPI_GLOBAL_HMAC_KEY:?WUZAPI_GLOBAL_HMAC_KEY obrigatorio}
+      WUZAPI_PORT: "8080"
+      TZ: America/Sao_Paulo
+      # Nome em "Aparelhos conectados" no celular: distingue este aparelho do "MuConnect".
+      SESSION_DEVICE_NAME: Assistente NF (POC)
+      WEBHOOK_FORMAT: json
+      WEBHOOK_RETRY_ENABLED: "true"
+      WEBHOOK_RETRY_COUNT: "3"
+      WEBHOOK_RETRY_DELAY_SECONDS: "5"
+      LOG_LEVEL: warn
+      WUZAPI_MEDIA_TMPDIR: /app/tmp
+      WUZAPI_MEDIA_CONCURRENCY: "1"
+    volumes:
+      - wuzapi_ca_data:/app/dbdata
+      - wuzapi_ca_tmp:/app/tmp
+    networks:
+      - chatbot-net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == manager
+      restart_policy:
+        condition: any
+        delay: 10s
+      update_config:
+        order: stop-first
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 256M
+      labels:
+        # Abrir: `--set-env WUZAPI_CA_EXPOSE=true` no portainer-stack-update.py, só depois do
+        # registro A de wapoc.muhbianco.com.br existir (o ACME falha sem ele e o Let's Encrypt
+        # aceita 5 falhas por hora por host). Sem a variável, fica fechado.
+        - traefik.enable=${WUZAPI_CA_EXPOSE:-false}
+        - traefik.swarm.network=chatbot-net
+        - "traefik.http.routers.wuzapi-ca.rule=Host(`wapoc.muhbianco.com.br`) && ClientIP(`54.232.15.180/32`) && (PathPrefix(`/chat/send/`) || Path(`/session/status`))"
+        - traefik.http.routers.wuzapi-ca.entrypoints=websecure
+        - traefik.http.routers.wuzapi-ca.tls.certresolver=letsencryptresolver
+        - traefik.http.routers.wuzapi-ca.priority=20
+        - traefik.http.routers.wuzapi-ca.service=wuzapi-ca
+        - traefik.http.routers.wuzapi-ca.middlewares=wuzapi_ca_headers
+        - traefik.http.services.wuzapi-ca.loadbalancer.server.port=8080
+        - traefik.http.middlewares.wuzapi_ca_headers.headers.stsSeconds=31536000
+        - traefik.http.middlewares.wuzapi_ca_headers.headers.contentTypeNosniff=true
+        - traefik.http.middlewares.wuzapi_ca_headers.headers.referrerPolicy=no-referrer
+        - traefik.http.middlewares.wuzapi_ca_headers.headers.customFrameOptionsValue=DENY
+        - traefik.http.middlewares.wuzapi_ca_headers.headers.customResponseHeaders.X-Robots-Tag=noindex, nofollow
+
+networks:
+  chatbot-net:
+    external: true
+
+volumes:
+  wuzapi_ca_data:
+  wuzapi_ca_tmp:
