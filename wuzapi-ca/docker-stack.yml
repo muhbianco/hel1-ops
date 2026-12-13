@@ -120,6 +120,8 @@ services:
       # Vazios = nada sai. URL só https://. Lista: telefones com DDI e DDD, separados por vírgula.
       RELAY_TARGET_URL: ${WUZAPI_CA_TARGET_URL:-}
       RELAY_ALLOWED_PHONES: ${WUZAPI_CA_ALLOWED_PHONES:-}
+      # LIDs dos números da lista (`lid=telefone`), gravados por `wuzapi-ca.sh allow`.
+      RELAY_ALLOWED_LIDS: ${WUZAPI_CA_ALLOWED_LIDS:-}
       TZ: America/Sao_Paulo
     networks:
       - relay

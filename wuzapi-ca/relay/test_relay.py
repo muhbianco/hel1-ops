@@ -258,3 +258,78 @@ def test_http_oversized_body_is_refused(server, monkeypatch):
     body = b"x" * 11
     assert post(port, body, relay.sign(IN_KEY, body)) == 413
     assert calls == []
+
+
+# ---------- LID (WhatsApp sends most 1:1 chats with the LID only) ----------
+
+TESTER_LID = "123456789012345"
+LIDS = relay.parse_lid_map(f"{TESTER_LID}=551188887777, 999999999999=5584911112222, x=1", ALLOWED)
+
+
+def test_lid_map_only_keeps_allowlisted_phones():
+    assert LIDS == {TESTER_LID: "551188887777"}
+
+
+def test_lid_only_incoming_from_tester_is_forwarded_and_sender_alt_filled():
+    d = relay.decide(incoming(f"{TESTER_LID}:3@lid"), ALLOWED, LIDS)
+    assert d.forward and d.peer == "551188887777"
+    assert d.fill == ("SenderAlt", "551188887777@s.whatsapp.net")
+
+
+def test_owner_reply_in_lid_chat_without_recipient_alt_is_forwarded():
+    payload = event(
+        {
+            "ID": "3EB0CC",
+            "Chat": f"{TESTER_LID}@lid",
+            "Sender": "777@lid",
+            "IsFromMe": True,
+            "RecipientAlt": "",
+        }
+    )
+    d = relay.decide(payload, ALLOWED, LIDS)
+    assert d.forward and d.fill == ("RecipientAlt", "551188887777@s.whatsapp.net")
+
+
+def test_lid_outside_the_map_is_dropped_with_its_shape_but_no_number():
+    payload = event({"ID": "3EB0DD", "Chat": "555@lid", "Sender": "777@lid", "IsFromMe": True})
+    d = relay.decide(payload, ALLOWED, LIDS)
+    assert not d.forward and d.reason == "sem-telefone"
+    assert d.detail == "fromme=True chat=@lid"
+
+
+def test_phone_in_alt_wins_and_nothing_is_filled():
+    payload = incoming(f"{TESTER_LID}@lid", SenderAlt="551188887777@s.whatsapp.net")
+    d = relay.decide(payload, ALLOWED, LIDS)
+    assert d.forward and d.fill is None
+
+
+def test_lid_of_number_off_the_list_opens_nothing():
+    lids = relay.parse_lid_map("999999999999=5584911112222", ALLOWED)
+    assert not relay.decide(incoming("999999999999@lid"), ALLOWED, lids).forward
+
+
+def test_filled_body_keeps_everything_else_and_is_what_gets_signed(caplog):
+    sent = []
+    caplog.set_level(logging.INFO, logger="relay")
+    payload = incoming(f"{TESTER_LID}@lid", SenderAlt="")
+    payload["userID"] = "abc"
+    body = json.dumps(payload).encode()
+    s = relay.Settings(IN_KEY, ALLOWED, lambda b, c: sent.append(b) or 200, 1, LIDS)
+    assert relay.handle(s, json.loads(body), body, "application/json") == 200
+    got = json.loads(sent[0])
+    assert got["event"]["Info"]["SenderAlt"] == "551188887777@s.whatsapp.net"
+    got["event"]["Info"]["SenderAlt"] = ""
+    assert got == payload
+    assert "preenchido=SenderAlt" in caplog.text and SECRET_TEXT not in caplog.text
+
+
+def test_settings_load_lids_for_allowlisted_numbers_only():
+    s = relay.load_settings(
+        {
+            "RELAY_IN_HMAC_KEY": "i" * 40,
+            "RELAY_OUT_HMAC_KEY": OUT_KEY,
+            "RELAY_ALLOWED_PHONES": "5511988887777",
+            "RELAY_ALLOWED_LIDS": f"{TESTER_LID}=551188887777,999999999999=5584911112222",
+        }
+    )
+    assert s.lids == {TESTER_LID: "551188887777"}

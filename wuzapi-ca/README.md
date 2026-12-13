@@ -42,12 +42,21 @@ wuzapi-ca/wuzapi-ca.sh status
 Quando a POC tiver URL HTTPS, IP de saída e a trava de lista no ar:
 
 ```bash
+wuzapi-ca/wuzapi-ca.sh allow --dry-run 5511988887777,5521977776666   # depois sem --dry-run
 python3 scripts/portainer-stack-update.py --stack wuzapi-ca --dry-run \
   --set-env WUZAPI_CA_TARGET_URL=https://<host da POC>/<caminho> \
-  --set-env WUZAPI_CA_ALLOWED_PHONES=5511988887777,5521977776666 \
   --set-env WUZAPI_CA_EXPOSE=true            # só com o registro A de wapoc apontando para a hel1
 wuzapi-ca/wuzapi-ca.sh webhook               # sempre para o relay; não aceita URL
 ```
+
+`allow` substitui a lista inteira e grava também o LID de cada número
+(`WUZAPI_CA_ALLOWED_LIDS`, pares `lid=telefone`). Precisa disso porque o WhatsApp manda quase
+toda conversa 1:1 só com o LID (`<n>@lid`), sem o telefone em `SenderAlt`/`RecipientAlt`. Nos
+primeiros minutos depois do pareamento (13/12), 14 de 16 mensagens chegaram assim, todas do
+próprio dono. Quando passa por um
+LID da lista, o relay preenche o `SenderAlt`/`RecipientAlt` vazio com o telefone e assina o
+corpo alterado. Número sem LID conhecido só passa quando o evento traz o telefone: rode `allow`
+de novo depois da primeira conversa com ele.
 
 Trocar o IP liberado: editar o `ClientIP` da rota em `docker-stack.yml` (dois IPs:
 `` (ClientIP(`a/32`) || ClientIP(`b/32`)) ``), commit e stack update com `--yaml`. O container
@@ -58,7 +67,7 @@ reinicia (~20 s) e a sessão volta sem parear.
 | Quero | Comando | Efeito |
 |---|---|---|
 | Nada mais sai da hel1 | `wuzapi-ca.sh webhook-off` | imediato; o aparelho continua pareado |
-| Tirar alguém da lista | stack update com a nova `WUZAPI_CA_ALLOWED_PHONES` | relay reinicia em segundos |
+| Tirar alguém da lista | `wuzapi-ca.sh allow <lista nova>` | relay reinicia em segundos |
 | Fechar a rota pública | `--set-env WUZAPI_CA_EXPOSE=false` | a POC não envia mais |
 | Desfazer o pareamento | `wuzapi-ca.sh logout` | o aparelho "Assistente NF (POC)" some do celular |
 | Token vazou | fechar a rota (de fora ele só funciona por ela) e `logout` | o token não serve mais; um novo exige recriar a sessão (não automatizado) |

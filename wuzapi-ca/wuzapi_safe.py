@@ -49,6 +49,15 @@ def summarize(mode: str, raw: str) -> list[str]:
         # Respond() puts the error message in `error`, not `data`.
         return [f"success=False code={code} erro={_error_text(doc.get('error'))}"]
 
+    if mode == "check":
+        # POST /user/check -> "<IsInWhatsapp> <JID>", for `allow` (a JID is not a secret).
+        users = data.get("Users") if isinstance(data, dict) else None
+        first = users[0] if isinstance(users, list) and users and isinstance(users[0], dict) else {}
+        return [f"{bool(first.get('IsInWhatsapp'))} {first.get('JID') or '-'}"]
+    if mode == "lid":
+        # GET /user/lid/{phone} -> "<lid>@lid" or "-", for `allow`.
+        lid = data.get("lid") if isinstance(data, dict) else None
+        return [str(lid) if lid else "-"]
     if mode == "users":
         rows = data if isinstance(data, list) else []
         return [

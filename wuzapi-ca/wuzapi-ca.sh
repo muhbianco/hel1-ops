@@ -12,6 +12,12 @@
 #   wuzapi-ca.sh webhook             grava o HMAC da sessão e aponta o webhook para o relay
 #                                    (só evento Message). Não aceita URL: a POC só recebe pelo
 #                                    relay, que filtra pela lista (WUZAPI_CA_ALLOWED_PHONES)
+#   wuzapi-ca.sh allow [--dry-run] <telefone>...
+#                                    grava a lista do relay no Env da stack
+#                                    (WUZAPI_CA_ALLOWED_PHONES e WUZAPI_CA_ALLOWED_LIDS). O WhatsApp
+#                                    manda quase toda conversa 1:1 só com o LID, sem o número: o
+#                                    LID de cada um vem daqui (/user/check, /user/lid). Substitui a
+#                                    lista inteira; imprime só os 4 últimos dígitos
 #   wuzapi-ca.sh webhook-off         desliga o webhook: nada mais sai da WuzAPI
 #   wuzapi-ca.sh logout              desfaz o pareamento (o aparelho some do celular)
 #
@@ -154,6 +160,48 @@ cmd_webhook() {
   api POST /webhook session "{\"webhookurl\":\"${RELAY_URL}\",\"events\":[\"Message\"]}" | safe webhook
 }
 
+cmd_allow() {
+  local dry="" phones=() phone out inwa jid pn lid list="" pairs="" n=0 nlid=0
+  if [ "${1:-}" = "--dry-run" ]; then
+    dry=1
+    shift
+  fi
+  IFS=', ;' read -r -a phones <<<"$*"
+  [ "${#phones[@]}" -ge 1 ] || die "uso: $0 allow [--dry-run] <telefone>[,<telefone>...]"
+  require_files
+  for phone in "${phones[@]}"; do
+    [ -n "$phone" ] || continue
+    [[ "$phone" =~ ^55[0-9]{10,11}$ ]] || die "telefone com DDI e DDD, só dígitos (...${phone: -4})"
+    out=$(api POST /user/check session "{\"Phone\":[\"${phone}\"]}" | safe check)
+    read -r inwa jid <<<"$out"
+    if [ "$inwa" != True ]; then
+      echo "  ...${phone: -4}: não está no WhatsApp (ou a consulta falhou): fica fora"
+      continue
+    fi
+    pn=$phone
+    lid=""
+    if [[ "$jid" =~ ^([0-9]+)@s\.whatsapp\.net$ ]]; then pn=${BASH_REMATCH[1]}; fi
+    if [[ "$jid" =~ ^([0-9]{6,20})@lid$ ]]; then lid=${BASH_REMATCH[1]}; fi
+    if [ -z "$lid" ]; then
+      out=$(api GET "/user/lid/${pn}" session | safe lid)
+      if [[ "$out" =~ ^([0-9]{6,20})@lid$ ]]; then lid=${BASH_REMATCH[1]}; fi
+    fi
+    list="${list:+$list,}${pn}"
+    n=$((n + 1))
+    if [ -n "$lid" ]; then
+      pairs="${pairs:+$pairs,}${lid}=${pn}"
+      nlid=$((nlid + 1))
+      echo "  ...${pn: -4}: na lista, com LID"
+    else
+      echo "  ...${pn: -4}: na lista, sem LID conhecido (só passa o que vier com o número; rode de novo depois da 1a conversa)"
+    fi
+  done
+  [ "$n" -gt 0 ] || die "nenhum número válido: a lista não mudou"
+  python3 "$HERE/../scripts/portainer-stack-update.py" --stack wuzapi-ca ${dry:+"--dry-run"} \
+    --set-env "WUZAPI_CA_ALLOWED_PHONES=${list}" --set-env "WUZAPI_CA_ALLOWED_LIDS=${pairs}"
+  echo "lista: ${n} números, ${nlid} com LID${dry:+ (dry-run: nada gravado)}"
+}
+
 cmd_webhook_off() {
   require_files
   api DELETE /webhook session | safe webhook
@@ -170,6 +218,7 @@ case "${1:-}" in
   pair) cmd_pair "${2:-}" ;;
   status) cmd_status ;;
   webhook) cmd_webhook ;;
+  allow) shift && cmd_allow "$@" ;;
   webhook-off) cmd_webhook_off ;;
   logout) cmd_logout ;;
   *) usage ;;

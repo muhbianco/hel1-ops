@@ -8,8 +8,12 @@ webhook target instead of the POC, on the stack's private network:
 - drops groups, broadcasts, status and newsletters;
 - forwards only 1:1 chats whose counterpart is in `RELAY_ALLOWED_PHONES` (incoming, and the
   owner's own messages in those chats, so the POC can go quiet while he answers by hand);
-- forwards the raw body unchanged, re-signed with the outbound key the POC holds, over HTTPS
-  with certificate verification (the WuzAPI 1.0.9 webhook client skips it) and no redirects.
+- WhatsApp addresses most 1:1 chats by LID (`<n>@lid`), often with `SenderAlt`/`RecipientAlt`
+  empty, so no phone in the event. `RELAY_ALLOWED_LIDS` (`lid=phone` pairs, resolved on hel1 by
+  `wuzapi-ca.sh allow` from the WuzAPI store) says which LIDs belong to allowlisted numbers; when
+  one of them is the only clue, the empty Alt field is filled with the phone JID for the POC;
+- forwards the body otherwise unchanged, re-signed with the outbound key the POC holds, over
+  HTTPS with certificate verification (the WuzAPI 1.0.9 webhook client skips it), no redirects.
 
 Nothing is stored. Logs carry the decision, the message id and the last 4 digits only: never text.
 Empty allowlist or empty target means nothing leaves (fail closed).
@@ -33,13 +37,14 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 log = logging.getLogger("relay")
 
 IGNORED_CHAT_SUFFIXES = ("@g.us", "@broadcast", "@newsletter")
 PHONE_SERVER = "@s.whatsapp.net"
+LID_SERVER = "@lid"
 MAX_BODY_BYTES = 4 * 1024 * 1024  # media is off (-skipmedia); a text event is a few KB
 MIN_KEY_LEN = 32
 
@@ -80,6 +85,17 @@ def parse_allowlist(raw: str) -> frozenset[str]:
     return frozenset(allowed)
 
 
+def parse_lid_map(raw: str, allowed: frozenset[str]) -> dict[str, str]:
+    """`lid=phone` pairs -> {lid user: phone}. A pair whose phone is not on the allowlist is
+    ignored: this map can only name numbers the allowlist already lets through."""
+    lids: dict[str, str] = {}
+    for item in re.split(r"[,\s;]+", raw or ""):
+        lid, sep, phone = item.partition("=")
+        if sep and re.fullmatch(r"\d{6,20}", lid) and br_variants(phone) & allowed:
+            lids[lid] = digits(phone)
+    return lids
+
+
 def mask(phone: str | None) -> str:
     return f"...{phone[-4:]}" if phone else "-"
 
@@ -93,6 +109,8 @@ class Decision:
     reason: str
     peer: str | None = None
     message_id: str = ""
+    fill: tuple[str, str] | None = None  # (SenderAlt|RecipientAlt, phone JID) to add for the POC
+    detail: str = ""  # shape of what was dropped (servers, IsFromMe): never a number
 
 
 def _jid_phone(jid: object) -> str | None:
@@ -103,17 +121,39 @@ def _jid_phone(jid: object) -> str | None:
     return digits(text.split("@", 1)[0].split(":", 1)[0]) or None
 
 
-def counterpart(info: dict) -> str | None:
-    """The other side of a 1:1 chat, as a phone. LID-only chats have no phone: None."""
+def _lid_user(jid: object) -> str | None:
+    text = str(jid or "")
+    if not text.endswith(LID_SERVER):
+        return None
+    return text.split("@", 1)[0].split(":", 1)[0] or None
+
+
+def _server(jid: object) -> str:
+    text = str(jid or "")
+    return text.rsplit("@", 1)[1] if "@" in text else "-"
+
+
+def counterpart(info: dict, lids: dict[str, str] | None = None) -> tuple[str | None, tuple[str, str] | None]:
+    """The other side of a 1:1 chat as a phone, and the Alt field to fill when only a LID said it.
+
+    A phone in any of the JIDs wins. Otherwise a LID of an allowlisted number gives the phone,
+    and the empty SenderAlt (incoming) / RecipientAlt (own message) is filled with it.
+    """
     if info.get("IsFromMe"):
-        candidates = (info.get("Chat"), info.get("RecipientAlt"))
+        candidates, alt = (info.get("Chat"), info.get("RecipientAlt")), "RecipientAlt"
     else:
-        candidates = (info.get("Sender"), info.get("SenderAlt"), info.get("Chat"))
+        candidates, alt = (info.get("Sender"), info.get("SenderAlt"), info.get("Chat")), "SenderAlt"
     for jid in candidates:
         phone = _jid_phone(jid)
         if phone:
-            return phone
-    return None
+            return phone, None
+    table = lids or {}
+    for jid in candidates:
+        lid = _lid_user(jid)
+        if lid and lid in table:
+            phone = table[lid]
+            return phone, (None if info.get(alt) else (alt, phone + PHONE_SERVER))
+    return None, None
 
 
 def decode(raw: bytes, content_type: str) -> dict:
@@ -123,7 +163,7 @@ def decode(raw: bytes, content_type: str) -> dict:
     return json.loads(raw or b"{}")
 
 
-def decide(payload: dict, allowed: frozenset[str]) -> Decision:
+def decide(payload: dict, allowed: frozenset[str], lids: dict[str, str] | None = None) -> Decision:
     if payload.get("type") != "Message":
         return Decision(False, "tipo")
     event = payload.get("event")
@@ -134,12 +174,21 @@ def decide(payload: dict, allowed: frozenset[str]) -> Decision:
     chat = str(info.get("Chat") or "")
     if info.get("IsGroup") or chat.endswith(IGNORED_CHAT_SUFFIXES):
         return Decision(False, "grupo", message_id=message_id)
-    peer = counterpart(info)
+    peer, fill = counterpart(info, lids)
     if peer is None:
-        return Decision(False, "sem-telefone", message_id=message_id)
+        detail = f"fromme={bool(info.get('IsFromMe'))} chat=@{_server(chat)}"
+        return Decision(False, "sem-telefone", message_id=message_id, detail=detail)
     if not (br_variants(peer) & allowed):
         return Decision(False, "fora-da-lista", peer, message_id)
-    return Decision(True, "lista", peer, message_id)
+    return Decision(True, "lista", peer, message_id, fill=fill)
+
+
+def with_alt(payload: dict, alt: str, jid: str) -> bytes:
+    """The event with the empty Alt field filled. Bytes change, so the POC must check our
+    signature (it always does: the relay re-signs every body)."""
+    patched = json.loads(json.dumps(payload))
+    patched["event"]["Info"][alt] = jid
+    return json.dumps(patched, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 # ---------- signatures ----------
@@ -198,6 +247,7 @@ class Settings:
     allowed: frozenset[str]
     forward: Callable[[bytes, str], int] | None
     allowed_count: int = 0
+    lids: dict[str, str] = field(default_factory=dict)
 
 
 def load_settings(env: dict[str, str]) -> Settings:
@@ -212,7 +262,9 @@ def load_settings(env: dict[str, str]) -> Settings:
     forward = Forwarder(target, out_key.encode(), timeout) if target else None
     raw_list = env.get("RELAY_ALLOWED_PHONES", "")
     count = sum(1 for item in re.split(r"[,\s;]+", raw_list) if br_variants(item))
-    return Settings(in_key.encode(), parse_allowlist(raw_list), forward, count)
+    allowed = parse_allowlist(raw_list)
+    lids = parse_lid_map(env.get("RELAY_ALLOWED_LIDS", ""), allowed)
+    return Settings(in_key.encode(), allowed, forward, count, lids)
 
 
 def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
@@ -257,14 +309,19 @@ def make_handler(settings: Settings) -> type[BaseHTTPRequestHandler]:
 
 def handle(settings: Settings, payload: dict, body: bytes, content_type: str) -> int:
     """Status code for WuzAPI: 2xx ends it, 5xx makes it retry (3x, 5 s)."""
-    decision = decide(payload, settings.allowed)
+    decision = decide(payload, settings.allowed, settings.lids)
     line = f"id={decision.message_id or '-'} peer={mask(decision.peer)} reason={decision.reason}"
+    if decision.detail:
+        line += f" {decision.detail}"
     if not decision.forward:
         log.info("decision=descartado %s", line)
         return 204
     if settings.forward is None:
         log.info("decision=descartado %s destino=nenhum", line)
         return 204
+    if decision.fill and "json" in content_type.lower():  # WEBHOOK_FORMAT=json: always
+        body = with_alt(payload, *decision.fill)
+        line += f" preenchido={decision.fill[0]}"
     try:
         status = settings.forward(body, content_type)
     except (OSError, ValueError) as exc:  # URLError, timeout, TLS failure are OSError
@@ -292,8 +349,9 @@ def main() -> int:
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     log.info(
-        "relay no ar: lista=%d numeros destino=%s",
+        "relay no ar: lista=%d numeros lids=%d destino=%s",
         settings.allowed_count,
+        len(settings.lids),
         "configurado" if settings.forward else "nenhum",
     )
     server.serve_forever()

@@ -117,3 +117,20 @@ def test_status_reads_lower_camel_case_keys():
     }
     out = joined("status", doc)
     assert "Connected=True LoggedIn=True" in out and TOKEN not in out
+
+
+def test_check_mode_gives_presence_and_jid():
+    doc = {
+        "code": 200,
+        "success": True,
+        "data": {"Users": [{"Query": "x", "IsInWhatsapp": True, "JID": "1@lid"}]},
+    }
+    assert joined("check", doc) == "True 1@lid"
+    assert joined("check", {"code": 500, "success": False, "error": "boom"}).startswith("success=False")
+
+
+def test_lid_mode_gives_lid_or_dash():
+    assert joined("lid", {"code": 200, "success": True, "data": {"jid": "a", "lid": "9@lid"}}) == "9@lid"
+    assert joined("lid", {"code": 404, "success": False, "error": "LID not found"}).startswith(
+        "success=False"
+    )

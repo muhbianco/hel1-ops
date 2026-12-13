@@ -89,3 +89,7 @@ def test_webhook_uses_the_field_the_handler_reads():
     # spec.yml says `webhook`; SetWebhook decodes `webhookurl` and silently stores "" otherwise.
     script = (pathlib.Path(__file__).resolve().parent / "wuzapi-ca.sh").read_text(encoding="utf-8")
     assert '\\"webhookurl\\"' in script
+
+
+def test_relay_lid_map_is_empty_by_default():
+    assert "RELAY_ALLOWED_LIDS: ${WUZAPI_CA_ALLOWED_LIDS:-}" in STACK
