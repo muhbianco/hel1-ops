@@ -107,3 +107,13 @@ def test_url_keeps_port_but_not_userinfo_or_query():
         {"code": 200, "success": True, "data": {"webhook": f"http://u:{SECRET_QUERY}@relay:8080/hook?k=1"}},
     )
     assert "http://relay:8080/hook" in out and SECRET_QUERY not in out
+
+
+def test_status_reads_lower_camel_case_keys():
+    doc = {
+        "code": 200,
+        "success": True,
+        "data": {"connected": True, "loggedIn": True, "jid": "x", "token": TOKEN},
+    }
+    out = joined("status", doc)
+    assert "Connected=True LoggedIn=True" in out and TOKEN not in out

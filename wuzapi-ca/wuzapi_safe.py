@@ -64,7 +64,10 @@ def summarize(mode: str, raw: str) -> list[str]:
             return [f"success={ok} LinkingCode={link}"]
         return [f"success={ok} code={code} sem codigo: {_error_text(data)}"]
     if mode == "status" and isinstance(data, dict):
-        return [f"success={ok} Connected={data.get('Connected')} LoggedIn={data.get('LoggedIn')}"]
+        # GetStatus (1.0.9) answers in lowerCamelCase: connected / loggedIn.
+        conn = data.get("connected", data.get("Connected"))
+        logged = data.get("loggedIn", data.get("LoggedIn"))
+        return [f"success={ok} Connected={conn} LoggedIn={logged}"]
     if isinstance(data, dict):
         keep: dict[str, object] = {k: v for k, v in data.items() if k.lower() in SAFE_KEYS}
         for key in ("webhook", "WebhookURL"):
