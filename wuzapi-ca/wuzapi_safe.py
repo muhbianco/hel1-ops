@@ -27,7 +27,8 @@ def clean_url(value: object) -> str:
     if not value:
         return "-"
     parts = urlsplit(str(value))
-    return f"{parts.scheme}://{parts.hostname or ''}{parts.path}"
+    port = f":{parts.port}" if parts.port else ""
+    return f"{parts.scheme}://{parts.hostname or ''}{port}{parts.path}"
 
 
 def summarize(mode: str, raw: str) -> list[str]:

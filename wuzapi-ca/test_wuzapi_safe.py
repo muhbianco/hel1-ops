@@ -99,3 +99,11 @@ def test_hmac_status_never_echoes_the_value():
     assert joined("hmac-status", {"hmac_key": "***"}) == "hmac_configurado=True"
     assert joined("hmac-status", {"hmac_key": ""}) == "hmac_configurado=False"
     assert TOKEN not in joined("hmac-status", {"hmac_key": TOKEN})
+
+
+def test_url_keeps_port_but_not_userinfo_or_query():
+    out = joined(
+        "webhook",
+        {"code": 200, "success": True, "data": {"webhook": f"http://u:{SECRET_QUERY}@relay:8080/hook?k=1"}},
+    )
+    assert "http://relay:8080/hook" in out and SECRET_QUERY not in out
