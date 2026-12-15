@@ -31,7 +31,11 @@ def test_route_needs_source_ip_and_path_allowlist():
     assert re.search(r"ClientIP\(`[0-9.]+/32`\)", r), "one /32 source"
     assert " && ClientIP(" in r and ") && (" in r, "IP and paths are ANDed with the host"
     paths = re.findall(r"(PathPrefix|Path)\(`([^`]+)`\)", r)
-    assert set(paths) == {("PathPrefix", "/chat/send/"), ("Path", "/session/status")}
+    assert set(paths) == {
+        ("PathPrefix", "/chat/send/"),
+        ("Path", "/session/status"),
+        ("Path", "/chat/downloadaudio"),  # decrypts only with a mediaKey the relay let through
+    }
     for forbidden in ("/admin", "/webhook", "/session/hmac", "/session/logout", "/user"):
         assert forbidden not in r
 

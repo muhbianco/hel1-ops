@@ -14,7 +14,8 @@
 #
 # Exposição: uma rota só, fechada por padrão (`WUZAPI_CA_EXPOSE`), e quando aberta aceita só
 #   - o IP do servidor da POC (ClientIP; as portas do Traefik são `mode: host`, o IP é o real);
-#   - envio (`/chat/send/*`) e `/session/status`.
+#   - envio (`/chat/send/*`), `/session/status` e `/chat/downloadaudio` (nota de voz: só decifra
+#     com o mediaKey, que a POC só recebe das mensagens que o relay deixou passar).
 # Webhook, HMAC, pareamento e logout ficam fora da rota: só o script, de dentro da hel1. Com o
 # token vazado, de fora não se troca o webhook nem se lê nada da conta.
 #
@@ -97,7 +98,7 @@ services:
         # aceita 5 falhas por hora por host). Sem a variável, fica fechado.
         - traefik.enable=${WUZAPI_CA_EXPOSE:-false}
         - traefik.swarm.network=chatbot-net
-        - "traefik.http.routers.wuzapi-ca.rule=Host(`wapoc.muhbianco.com.br`) && ClientIP(`18.229.7.132/32`) && (PathPrefix(`/chat/send/`) || Path(`/session/status`))"
+        - "traefik.http.routers.wuzapi-ca.rule=Host(`wapoc.muhbianco.com.br`) && ClientIP(`18.229.7.132/32`) && (PathPrefix(`/chat/send/`) || Path(`/session/status`) || Path(`/chat/downloadaudio`))"
         - traefik.http.routers.wuzapi-ca.entrypoints=websecure
         - traefik.http.routers.wuzapi-ca.tls.certresolver=letsencryptresolver
         - traefik.http.routers.wuzapi-ca.priority=20
