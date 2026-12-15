@@ -35,6 +35,7 @@ def test_route_needs_source_ip_and_path_allowlist():
         ("PathPrefix", "/chat/send/"),
         ("Path", "/session/status"),
         ("Path", "/chat/downloadaudio"),  # decrypts only with a mediaKey the relay let through
+        ("Path", "/chat/presence"),  # "typing..." while the agent works
     }
     for forbidden in ("/admin", "/webhook", "/session/hmac", "/session/logout", "/user"):
         assert forbidden not in r
