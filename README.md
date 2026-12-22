@@ -25,7 +25,6 @@ Infra compartilhada da VPS **hel1** (Docker Swarm + Traefik + Portainer): a stac
 |---|---|---|
 | app-site | master | `hel1-deploy services` → `app-site_app_site` |
 | api-agents | main | `hel1-deploy services` → `api-agents_api_agents`, `_celery_worker`, `_celery_beat` |
-| bolsocoberto | main | `hel1-deploy services` → `bolso-editor_bolso_editor[_worker]` (+ `docker cp` do tema WP quando muda) |
 | mucommerce | main | migração one-shot + `portainer-stack-update --set-env COMMERCE_TAG=<sha12>` |
 | muchatwoot | mb/main | build do fork completo + `portainer-stack-update --set-env CHATWOOT_TAG=mb-<base>-<sha12>` |
 | for-web | main | imagem local `muchat-web:<sha12>` + `docker compose -p stoat up -d web` |
@@ -92,7 +91,7 @@ docker build --pull -f deployer/Dockerfile -t muhrilobianco/ci-deployer:$T . \
 
 ### Configurar no Woodpecker (UI, conta admin `muhbianco`)
 1. Login com GitHub → **Add repository** para: `app-site`, `api-agents`, `mucommerce`, `muchatwoot`,
-   `bolsocoberto`, `for-web`, `muchat`, `hel1-ops`.
+   `for-web`, `muchat`, `hel1-ops`.
 2. Em cada repo → Settings → Project: **Trusted → Volumes** ligado (steps de deploy montam `docker.sock`
    e arquivos do host). Timeout: 60 min (padrão); **120 min** em `muchat` e `muchatwoot`.
 3. `muchat`: Settings → Project → permitir o evento **Tag** (release do desktop).
@@ -121,7 +120,7 @@ com tag `:<sha12>` e `hel1-deploy`/`portainer-stack-update` à mão. Ver a skill
 ## Backup da plataforma
 
 `scripts/backup-muhbianco.sh` manda para o Backblaze B2 (bucket `app-muhbianco`) tudo que não
-volta com um `git push`: `api_agents`, os Postgres (n8n, Typebot, Outline, wiki), o pgvector (KB do
+volta com um `git push`: `api_agents`, os Postgres (n8n, Typebot, wiki), o pgvector (KB do
 agente e Chatwoot), o Mongo do Muchat — incluindo o bot de estudo —, o SQLite do portal da família
 Premium (`yt-family`, pela cópia diária que o app grava no volume) e os arquivos: mídia e config
 do Muchat, MinIO da plataforma e volumes (anexos do Chatwoot, avatares, stacks do Portainer).

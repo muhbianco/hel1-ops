@@ -21,8 +21,6 @@
 #    hospeda `api_agents_kb` (a KB do agente, com embeddings) e também o Postgres do Chatwoot.
 #
 # O que NÃO entra aqui, de propósito:
-#   - `bolsocoberto` (WordPress + editor): outro produto, outro bucket. Ligue com INCLUIR_BOLSO=1
-#     se quiser junto — hoje ele não tem backup nenhum.
 #   - `gazettes` e `emissao-nf` no MinIO: não são da plataforma MuhBianco.
 #   - Redis: efêmero por desenho (fila e cache; o outbox garante reentrega).
 set -euo pipefail
@@ -31,7 +29,6 @@ ENV_BACKUP="${ENV_BACKUP:-/root/.muhbianco-backup-b2.env}"
 AWS_IMAGE="${AWS_IMAGE:-amazon/aws-cli:2.37.1}"
 ESTADO="${ESTADO:-/var/lib/muhbianco-backup}"
 DRY_RUN="${DRY_RUN:-0}"
-INCLUIR_BOLSO="${INCLUIR_BOLSO:-0}"
 PECAS="${PECAS:-mariadb postgres pgvector mongo ytfamily arquivos artefatos}"
 
 VOLUMES_DIR="${VOLUMES_DIR:-/var/lib/docker/volumes}"
@@ -39,7 +36,7 @@ STOAT_DIR="${STOAT_DIR:-/usr/src/stoat}"
 YT_VOLUME="${YT_VOLUME:-yt-family_data}"
 
 # Bancos por servidor. Nome do container resolvido na hora: o Swarm troca o sufixo a cada deploy.
-PG_DBS="${PG_DBS:-n8n_queue typebot outline wiki}"
+PG_DBS="${PG_DBS:-n8n_queue typebot wiki}"
 PGVECTOR_DBS="${PGVECTOR_DBS:-api_agents_kb chatwoot_production chatwoot}"
 MARIA_SCHEMAS="${MARIA_SCHEMAS:-api_agents}"
 MONGO_DBS="${MONGO_DBS:-revolt muchat_study muchat_space}"
@@ -58,8 +55,6 @@ done
 for t in mariadb-dump zstd gpg tar docker; do
   command -v "$t" >/dev/null || { echo "$t não encontrado" >&2; exit 2; }
 done
-
-[ "$INCLUIR_BOLSO" = "1" ] && MARIA_SCHEMAS="$MARIA_SCHEMAS bolsocoberto"
 
 CARIMBO="$(date -u +%Y%m%dT%H%M%SZ)"
 TMP="$(mktemp -d /var/tmp/muhbianco-backup.XXXXXX)"
@@ -314,9 +309,9 @@ peca_arquivos() {
   # sobem pela peça `artefatos` (o porquê está lá).
   EXCLUIR="brand/public/download" tar_grupo muchat "$STOAT_DIR" \
     data/minio Revolt.toml stoat.json Caddyfile livekit.yml brand/public || erro=1
-  # MinIO da plataforma: anexos do Outline, do Typebot e os artefatos de agendamento do agente.
+  # MinIO da plataforma: anexos do Typebot e os artefatos de agendamento do agente.
   tar_grupo minio-plataforma "$VOLUMES_DIR/minio_data/_data" \
-    outline typebot schedule-artifacts || erro=1
+    typebot schedule-artifacts || erro=1
   # Volumes: anexos do Chatwoot, avatares do agente e as stacks do Portainer (que guardam a
   # forma de cada serviço — sem elas o resgate vira arqueologia).
   tar_grupo volumes "$VOLUMES_DIR" \
