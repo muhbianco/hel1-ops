@@ -27,7 +27,7 @@ Infra compartilhada da VPS **hel1** (Docker Swarm + Traefik + Portainer): a stac
 | api-agents | main | `hel1-deploy services` → `api-agents_api_agents`, `_celery_worker`, `_celery_beat` |
 | mucommerce | main | migração one-shot + `portainer-stack-update --set-env COMMERCE_TAG=<sha12>` |
 | muchatwoot | mb/main | build do fork completo + `portainer-stack-update --set-env CHATWOOT_TAG=mb-<base>-<sha12>` |
-| for-web | main | imagem local `muchat-web:<sha12>` + `docker compose -p stoat up -d web` |
+| for-web | main | imagens locais `muchat-web` e `muchat-space`: só constrói e só recria a que mudou (tag = commit que a construiu, não o do push) |
 | muchat | main | overlay `bootstrap.sh` + `docker compose -p stoat build/up`; backend Rust só com `patches/**`; desktop por tag `desktop-v*` |
 | hel1-ops | main | build da `ci-deployer` (a stack `woodpecker` é atualizada à mão, ver abaixo) |
 
