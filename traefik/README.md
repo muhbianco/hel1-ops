@@ -1,6 +1,6 @@
 # Traefik (borda da hel1)
 
-`docker-stack.yml` é a stack `traefik` (v3.7.10): providers Swarm (labels), file
+`docker-stack.yml` é a stack `traefik` (v3.7.23): providers Swarm (labels), file
 (`/root/dynamic_conf.yaml`) e **HTTP**, que puxa da `api-commerce` os domínios de tenant ativos
 ([ADR 0003 da mucommerce](https://github.com/muhbianco/mucommerce/blob/main/docs/adr/0003-traefik-http-provider.md)).
 Certificados: ACME HTTP-01 por host (`letsencryptresolver`), sem wildcard.
