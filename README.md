@@ -7,6 +7,7 @@ Infra compartilhada da VPS **hel1** (Docker Swarm + Traefik + Portainer): a stac
 |---|---|
 | `woodpecker/docker-stack.yml` | Stack `woodpecker` (server + 1 agent, máx. 2 pipelines simultâneos), `ci.muhbianco.com.br` |
 | `traefik/docker-stack.yml` + `traefik/apply.sh` | Stack `traefik` (borda 80/443, provider HTTP da mucommerce); deploy manual na hel1, ver `traefik/README.md` |
+| `wuzapi/watch.py` + `systemd/wuzapi-watch.*` | Alerta por e-mail quando uma sessão de WhatsApp cai, ver `wuzapi/README.md` |
 | `scripts/portainer-stack-update.py` | Cria/atualiza stack no Portainer sem segredo passar por chat/log (só nomes de chave e hashes) |
 | `scripts/hel1-build` | `docker build` + tags `:<sha12>` (+ extras) + push, com labels OCI |
 | `scripts/hel1-deploy` | `docker service update` por serviço com lock, guarda de ordem, verificação, smoke e rollback |
@@ -122,7 +123,8 @@ com tag `:<sha12>` e `hel1-deploy`/`portainer-stack-update` à mão. Ver a skill
 `scripts/backup-muhbianco.sh` manda para o Backblaze B2 (bucket `app-muhbianco`) tudo que não
 volta com um `git push`: `api_agents`, os Postgres (n8n, Typebot, wiki), o pgvector (KB do
 agente e Chatwoot), o Mongo do Muchat — incluindo o bot de estudo —, o SQLite do portal da família
-Premium (`yt-family`, pela cópia diária que o app grava no volume) e os arquivos: mídia e config
+Premium (`yt-family`, pela cópia diária que o app grava no volume), o pareamento das sessões de
+WhatsApp (WuzAPI) e os arquivos: mídia e config
 do Muchat, MinIO da plataforma e volumes (anexos do Chatwoot, avatares, stacks do Portainer).
 Timer diário às 03:45 UTC. Instalação, retenção e restore: [docs/backup-muhbianco.md](docs/backup-muhbianco.md).
 

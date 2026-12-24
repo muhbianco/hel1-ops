@@ -29,11 +29,13 @@ ENV_BACKUP="${ENV_BACKUP:-/root/.muhbianco-backup-b2.env}"
 AWS_IMAGE="${AWS_IMAGE:-amazon/aws-cli:2.37.1}"
 ESTADO="${ESTADO:-/var/lib/muhbianco-backup}"
 DRY_RUN="${DRY_RUN:-0}"
-PECAS="${PECAS:-mariadb postgres pgvector mongo ytfamily arquivos artefatos}"
+PECAS="${PECAS:-mariadb postgres pgvector mongo ytfamily wuzapi arquivos artefatos}"
 
 VOLUMES_DIR="${VOLUMES_DIR:-/var/lib/docker/volumes}"
 STOAT_DIR="${STOAT_DIR:-/usr/src/stoat}"
 YT_VOLUME="${YT_VOLUME:-yt-family_data}"
+# nome no backup:volume, uma entrada por instância do WuzAPI.
+WUZAPI_VOLUMES="${WUZAPI_VOLUMES:-principal:wuzapi_wuzapi_data poc-ca:wuzapi-ca_wuzapi_ca_data}"
 
 # Bancos por servidor. Nome do container resolvido na hora: o Swarm troca o sufixo a cada deploy.
 PG_DBS="${PG_DBS:-n8n_queue typebot wiki}"
@@ -276,6 +278,81 @@ peca_ytfamily() {
     "$(date -u +%F)" | "$(date -u -d yesterday +%F)") ;;
     *) echo "a cópia diária mais recente do yt-family é de $dia: o app parou de gravá-las?" >&2
        return 1 ;;
+  esac
+}
+
+# ------------------------------------------------------------------ WuzAPI (sessões do WhatsApp)
+# Copia o banco vivo para $2 com a API de backup do SQLite: uma transação de leitura só, sem parar o
+# serviço nem travar quem grava. Depois tira da cópia o `message_history` e confere. Sai com as contagens.
+copiar_wuzapi() {
+  python3 -I - "$1" "$2" <<'PY'
+import sqlite3
+import sys
+from urllib.parse import quote
+
+TABLES = ("users", "migrations", "whatsmeow_device", "whatsmeow_identity_keys", "whatsmeow_sessions")
+source, target = sys.argv[1:]
+try:
+    live = sqlite3.connect(f"file:{quote(source)}?mode=ro", uri=True, timeout=30)
+    copy = sqlite3.connect(target, isolation_level=None)
+    try:
+        live.backup(copy)
+        # A cópia herda o modo WAL; um arquivo só não pode depender de um `-wal` ao lado.
+        copy.execute("PRAGMA journal_mode=DELETE")
+        names = {row[0] for row in copy.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        missing = [t for t in TABLES if t not in names]
+        if missing:
+            sys.exit("faltam tabelas: " + ", ".join(missing))
+        if "message_history" in names:
+            copy.execute("DELETE FROM message_history")
+        copy.execute("VACUUM")
+        check = [row[0] for row in copy.execute("PRAGMA integrity_check")]
+        counts = {t: copy.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0] for t in TABLES}
+    finally:
+        copy.close()
+        live.close()
+except sqlite3.Error as exc:
+    sys.exit(f"o SQLite recusou {source}: {exc}")
+if check != ["ok"]:
+    sys.exit("integrity_check: " + "; ".join(check[:5]))
+print(" ".join(f"{t.removeprefix('whatsmeow_')}={n}" for t, n in counts.items()))
+PY
+}
+
+# O pareamento de cada número: sem este banco, todo número tem de ser pareado de novo no celular.
+# O `message_history` (conversas da época em que a 1.0.9 gravava tudo) fica de fora: nenhum sistema
+# nosso lê, o pareamento não depende dele, e são conversas pessoais que não precisam sair da hel1.
+# O `users.db` do volume também: a 1.1 copiou tudo dele para o `main.db` e não o usa mais.
+peca_wuzapi() {
+  local item erro=0
+  command -v python3 >/dev/null || { echo "python3 não encontrado" >&2; return 1; }
+  for item in $WUZAPI_VOLUMES; do
+    enviar_wuzapi "${item%%:*}" "${item#*:}" || erro=1
+    # Com ou sem erro: sobra desta peça não pode tirar o espaço das que rodam depois.
+    rm -f "$TMP"/wuzapi-*
+  done
+  return "$erro"
+}
+
+enviar_wuzapi() {
+  local nome="$1" volume="$2" base bruto volta cifrado contagens
+  echo "[wuzapi] $nome"
+  base="$(docker volume inspect "$volume" --format '{{.Mountpoint}}')" || base=""
+  [ -n "$base" ] || { echo "volume $volume não encontrado" >&2; return 1; }
+  bruto="$TMP/wuzapi-${nome}.db"
+  volta="$TMP/wuzapi-${nome}-volta.db"
+  cifrado="$TMP/wuzapi-${nome}-${CARIMBO}.db.zst.gpg"
+  contagens="$(copiar_wuzapi "$base/main.db" "$bruto")" || {
+    echo "a cópia de $nome não passa na conferência; nada foi enviado" >&2; return 1; }
+  echo "      $(stat -c %s "$bruto") bytes; $contagens"
+  nice -n 19 zstd -9 -q -c "$bruto" | cifrar "$cifrado" || return 1
+  decifrar "$cifrado" | zstd -d -q -c >"$volta" || return 1
+  cmp -s "$bruto" "$volta" || {
+    echo "o banco cifrado de $nome não volta igual; nada foi enviado" >&2; return 1; }
+  enviar "$cifrado" "wuzapi" || return 1
+  # Vai para o B2 mesmo assim (os de antes continuam lá), mas sem aparelho não é cópia de pareamento.
+  case " $contagens " in
+    *" device=0 "*) echo "o banco de $nome não tem aparelho pareado" >&2; return 1 ;;
   esac
 }
 

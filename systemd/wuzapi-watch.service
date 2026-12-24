@@ -1,0 +1,26 @@
+[Unit]
+Description=Avisa por e-mail quando uma sessão de WhatsApp do WuzAPI cai
+Documentation=https://github.com/muhbianco/hel1-ops/blob/main/wuzapi/README.md
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# -I: nada do diretório atual nem de variável de ambiente entra no caminho de import.
+ExecStart=/usr/bin/python3 -I /usr/src/hel1-ops/wuzapi/watch.py
+StateDirectory=wuzapi-watch
+StateDirectoryMode=0700
+# tmpfs que fica entre as rodadas: a trava e a reserva do estado, para o dia em que o disco encher.
+RuntimeDirectory=wuzapi-watch
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+TimeoutStartSec=4min
+Nice=10
+# Root só por causa do socket do Docker; o resto do host fica somente leitura.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal

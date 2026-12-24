@@ -8,10 +8,13 @@
 #   CHAVE_YT=daily/ytfamily/arquivo.db.zst.gpg bash scripts/backup-muhbianco-restore-test.sh
 #   MANTER=1 bash scripts/backup-muhbianco-restore-test.sh                                  # não apaga o banco de teste no fim
 #
-# Dois ensaios:
+# Três ensaios:
 #   - `mariadb`: `api_agents` restaurado em `api_agents_restore_check`, contagens lado a lado com produção;
 #   - `ytfamily`: o SQLite do portal da família Premium aberto num diretório temporário —
-#     `integrity_check`, tabelas e contagens lado a lado com a cópia diária mais nova do volume.
+#     `integrity_check`, tabelas e contagens lado a lado com a cópia diária mais nova do volume;
+#   - `wuzapi`: o banco de cada instância do WuzAPI aberto num diretório temporário, com o aparelho
+#     pareado comparado com o do banco vivo. Não sobe o WuzAPI: duas cópias do mesmo aparelho ligadas
+#     ao WhatsApp se derrubam.
 #
 # Backup que nunca foi restaurado é esperança, não backup. O mês em que isto falhar é o mês em
 # que você descobre — e não no dia em que precisar de verdade.
@@ -24,8 +27,9 @@ AWS_IMAGE="${AWS_IMAGE:-amazon/aws-cli:2.37.1}"
 SCHEMA="${SCHEMA:-api_agents}"
 DESTINO="api_agents_restore_check"
 MANTER="${MANTER:-0}"
-ENSAIOS="${ENSAIOS:-mariadb ytfamily}"
+ENSAIOS="${ENSAIOS:-mariadb ytfamily wuzapi}"
 YT_VOLUME="${YT_VOLUME:-yt-family_data}"
+WUZAPI_VOLUMES="${WUZAPI_VOLUMES:-principal:wuzapi_wuzapi_data poc-ca:wuzapi-ca_wuzapi_ca_data}"
 
 case "$DESTINO" in
   *_restore_check) ;;
@@ -42,7 +46,7 @@ set +a
 
 FERRAMENTAS="zstd gpg docker"
 quer mariadb && FERRAMENTAS="$FERRAMENTAS mariadb mariadb-dump"
-quer ytfamily && FERRAMENTAS="$FERRAMENTAS python3"
+if quer ytfamily || quer wuzapi; then FERRAMENTAS="$FERRAMENTAS python3"; fi
 for t in $FERRAMENTAS; do
   command -v "$t" >/dev/null || { echo "$t não encontrado" >&2; exit 2; }
 done
@@ -77,12 +81,12 @@ mais_recente() {
 baixar_decifrar() {
   local chave="$1" saida="$2" nome
   nome="$(basename "$chave")"
-  aws_s3 s3 cp "s3://$MUHBIANCO_BACKUP_BUCKET/${chave}" "/work/${nome}" --only-show-errors
+  aws_s3 s3 cp "s3://$MUHBIANCO_BACKUP_BUCKET/${chave}" "/work/${nome}" --only-show-errors || return 1
   [ -s "$TMP/$nome" ] || { echo "download vazio" >&2; return 1; }
   echo "      $(stat -c %s "$TMP/$nome") bytes"
   gpg --batch --quiet --pinentry-mode loopback --decrypt \
       --passphrase-fd 3 "$TMP/$nome" 3<<<"$MUHBIANCO_BACKUP_PASSPHRASE" \
-    | zstd -d -q -c >"$saida"
+    | zstd -d -q -c >"$saida" || return 1
   rm -f "$TMP/$nome"
 }
 
@@ -213,6 +217,66 @@ for t in TABLES:
         print(f"      {t:<26} restore={rest:<8} {ref_label}={ref}")
 sys.exit(1 if failed else 0)
 PY
+fi
+
+# ------------------------------------------------------------------ WuzAPI
+# O que o ensaio garante: o arquivo abre, está íntegro e carrega o aparelho pareado de hoje. O banco
+# vivo é aberto só para leitura. A saída não traz número nem chave, só contagem e "igual/diferente".
+if quer wuzapi; then
+  for item in $WUZAPI_VOLUMES; do
+    NOME_WZ="${item%%:*}"
+    echo
+    echo "== wuzapi: instância $NOME_WZ"
+    CHAVE_WZ="$(mais_recente "daily/wuzapi/wuzapi-${NOME_WZ}-")" || { FALHAS=$((FALHAS + 1)); continue; }
+    echo "      $CHAVE_WZ"
+    baixar_decifrar "$CHAVE_WZ" "$TMP/wuzapi.db" || {
+      echo "      não baixou ou não decifrou" >&2; FALHAS=$((FALHAS + 1)); continue; }
+    BASE_WZ="$(docker volume inspect "${item#*:}" --format '{{.Mountpoint}}' 2>/dev/null || true)"
+    python3 -I - "$TMP/wuzapi.db" "$BASE_WZ/main.db" <<'PY' || FALHAS=$((FALHAS + 1))
+import sqlite3
+import sys
+from urllib.parse import quote
+
+TABLES = ("users", "whatsmeow_device", "whatsmeow_identity_keys", "whatsmeow_sessions")
+
+
+def read(path: str) -> tuple[list[str], dict[str, int], set[str]]:
+    con = sqlite3.connect(f"file:{quote(path)}?mode=ro", uri=True, timeout=30)
+    try:
+        check = [row[0] for row in con.execute("PRAGMA quick_check")]
+        counts = {t: con.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0] for t in TABLES}
+        devices = {row[0] for row in con.execute("SELECT jid FROM whatsmeow_device")}
+    finally:
+        con.close()
+    return check, counts, devices
+
+
+try:
+    check, counts, devices = read(sys.argv[1])
+except sqlite3.Error as exc:
+    print(f"      o banco restaurado não abre: {exc}", file=sys.stderr)
+    sys.exit(1)
+try:
+    _, live_counts, live_devices = read(sys.argv[2])
+except sqlite3.Error as exc:
+    print(f"      o banco vivo não abre ({exc}); sem comparação")
+    live_counts, live_devices = {}, None
+
+print(f"      {'quick_check':<26} {'; '.join(check[:5])}")
+for t in TABLES:
+    print(f"      {t:<26} restore={counts[t]:<8} vivo={live_counts.get(t, '?')}")
+# Pareou ou despareou depois do backup: não é defeito do arquivo, mas quem lê precisa saber.
+if live_devices is None:
+    verdict = "sem comparação"
+else:
+    verdict = "iguais ao banco vivo" if devices == live_devices else "DIFERENTES do banco vivo"
+print(f"      {'aparelhos pareados':<26} {verdict}")
+if not devices:
+    print("      o backup não tem aparelho pareado", file=sys.stderr)
+sys.exit(0 if check == ["ok"] and devices else 1)
+PY
+    rm -f "$TMP/wuzapi.db"
+  done
 fi
 
 # Postgres, Mongo e os tars não entram neste ensaio automático: restaurar Chatwoot ou n8n exige

@@ -15,6 +15,7 @@ O backup das lojas (mucommerce) é irmão deste e mora no outro repo:
 | `pgvector` | `api_agents_kb` (KB do agente, com embeddings), `chatwoot_production`, `chatwoot` | serviço `pgvector_pgvector` |
 | `mongo` | `revolt` (Muchat), `muchat_study` (bot de estudo) e `muchat_space` (Muchat Espaço: vaga de cada sala no mapa e personagem de cada pessoa) | `stoat-database-1` |
 | `ytfamily` | SQLite do portal da família Premium (`yt.muhbianco.com.br`): membros, pagamentos, **livro de créditos**, assinaturas — a cópia diária que o próprio app grava | volume `yt-family_data` (`backups/yt-AAAA-MM-DD.db`) |
+| `wuzapi` | sessões do WhatsApp (pareamento de cada número) das duas instâncias do WuzAPI, **sem** o histórico de conversas | volumes `wuzapi_wuzapi_data` e `wuzapi-ca_wuzapi_ca_data` (`main.db`) |
 | `arquivos` | mídia e config do Muchat (`data/minio`, `Revolt.toml`, `stoat.json`, `Caddyfile`, `livekit.yml`, `brand/public` **sem** `download/`), MinIO da plataforma (`typebot`, `schedule-artifacts`), volumes (anexos do Chatwoot, avatares do agente, stacks do Portainer) | `/usr/src/stoat`, volumes do Docker |
 | `artefatos` | feed do Muchat desktop (`Muchat-Setup-*.exe`, `*.apk`, `latest.yml`) por `s3 sync` em `artefatos/`, sem cifrar | `/usr/src/stoat/brand/public/download` |
 
@@ -41,6 +42,13 @@ Se a mais nova for de antes de ontem, ela sobe mesmo assim e a peça fecha em er
 o laço do app que grava as cópias parou. O preço é o RPO — o B2 fica com o livro da meia-noite UTC;
 pagamento que entrou depois se refaz pela importação do histórico do Mercado Pago no admin (ajuste
 manual feito depois, não).
+
+`wuzapi` copia o banco vivo pela API de backup do SQLite, a partir do host e sem parar o serviço: uma
+transação de leitura, com o que está no `-wal` incluído. Copiar os arquivos à mão com o serviço de pé
+pega um meio-termo. Da cópia sai o `message_history`: são conversas pessoais que nenhum sistema nosso lê
+e de que o pareamento não depende. O job confere as tabelas e o `integrity_check`, e compara byte a byte
+depois de decifrar. As chaves `WUZAPI_*` não estão neste arquivo: elas moram no Env das stacks, dentro
+do `portainer_data` (peça `arquivos`), e o segredo do webhook de cada sessão só abre com elas.
 
 As quatro decisões que valem lembrar:
 
@@ -81,8 +89,8 @@ lixo cifrado. Guarde uma cópia no gerenciador de senhas.
 
 ## Restore
 
-**Ensaio automático (mensal):** `bash scripts/backup-muhbianco-restore-test.sh` roda dois ensaios
-(`ENSAIOS=mariadb` ou `ENSAIOS=ytfamily` para um só):
+**Ensaio automático (mensal):** `bash scripts/backup-muhbianco-restore-test.sh` roda três ensaios
+(`ENSAIOS=mariadb`, `ENSAIOS=ytfamily` ou `ENSAIOS=wuzapi` para um só):
 
 - `mariadb`: baixa o dump mais recente de `api_agents`, decifra e restaura em
   `api_agents_restore_check`, comparando as contagens de `users`, `wallets`, `user_services`,
@@ -91,7 +99,9 @@ lixo cifrado. Guarde uma cópia no gerenciador de senhas.
 - `ytfamily`: baixa o SQLite mais recente, decifra num diretório temporário e o abre: exige
   `PRAGMA integrity_check` = `ok` e as tabelas `members`, `payments`, `credits` e `subscriptions`,
   com as contagens lado a lado com a cópia diária mais nova do volume (aberta com `immutable=1`,
-  sem trava nem arquivo novo no volume; o banco vivo não é tocado).
+  sem trava nem arquivo novo no volume; o banco vivo não é tocado);
+- `wuzapi`: baixa o banco de cada instância, confere e diz se o aparelho pareado é o mesmo do banco vivo.
+  Não sobe o WuzAPI.
 
 **Na mão, por peça** (baixe o arquivo do bucket, decifre e restaure):
 
@@ -106,12 +116,13 @@ gpg --batch --pinentry-mode loopback --passphrase-fd 3 --decrypt ARQUIVO.gpg 3<<
 | `postgres` / `pgvector` | `docker exec -i <container> psql -U postgres -d <db> < restaurado` |
 | `mongo` | `tar -xf restaurado` e, para cada arquivo, `docker exec -i stoat-database-1 mongorestore --archive < <db>.archive` |
 | `ytfamily` | `docker service scale yt-family_app=0`; no volume (`docker volume inspect yt-family_data`), guardar o `yt.db` atual à parte, **apagar `yt.db-wal` e `yt.db-shm`** (um `-wal` velho seria reaplicado sobre o banco restaurado), `install -o 1001 -g 1001 -m 644 restaurado <volume>/yt.db`; `docker service scale yt-family_app=1` |
+| `wuzapi` | só com o WuzAPI **1.1 ou mais novo** (a 1.0.9 procura o `users.db`, que não está no backup). `docker service scale wuzapi_wuzapi=0` (POC: `wuzapi-ca_wuzapi-ca`); no volume, guardar `main.db*` à parte (**inclusive `-wal` e `-shm`**), `install -m 644 restaurado <volume>/main.db`; `docker service scale wuzapi_wuzapi=1`; conferir com `python3 -I wuzapi/watch.py --dry-run`. ⚠️ Nunca subir a cópia em outro lugar com internet enquanto a original estiver ligada: o WhatsApp derruba uma delas. Cópia velha perde a leitura de algumas mensagens até as chaves se acertarem |
 | `arquivos` | `tar -xf restaurado -C <destino>` com o serviço parado |
 | `artefatos` | `aws s3 sync s3://app-muhbianco/artefatos/muchat-download/ /usr/src/stoat/brand/public/download/` (sem decifrar) |
 
 Restaurar Chatwoot, n8n ou Typebot exige derrubar o serviço antes — por isso o ensaio automático
-cobre só o MariaDB, que restaura num banco lateral sem tocar em produção, e o SQLite do yt-family,
-que se confere abrindo o arquivo.
+cobre só o MariaDB, que restaura num banco lateral sem tocar em produção, e os SQLite do yt-family e do
+WuzAPI, que se conferem abrindo o arquivo.
 
 ## Ensaios feitos
 

@@ -1,0 +1,10 @@
+[Unit]
+Description=Verifica as sessões de WhatsApp do WuzAPI a cada 5 minutos
+
+[Timer]
+# Minutos 2, 7, 12…: fora da hora cheia, quando rodam os outros trabalhos.
+OnCalendar=*:02/5
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
