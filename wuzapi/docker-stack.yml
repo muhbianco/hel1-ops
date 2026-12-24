@@ -10,7 +10,7 @@
 # contra o portfólio é sessão multi-device ligada aos **números da empresa**. Esta instância
 # existe para números que não sejam os da MuhBianco — ver ADR 0010 do mucommerce.
 #
-# Banco: SQLite no volume `wuzapi_data` (/app/dbdata, users.db + main.db). Sem DB_* no
+# Banco: SQLite no volume `wuzapi_data` (/app/dbdata/main.db; o users.db é sobra da 1.0.9). Sem DB_* no
 # ambiente o WuzAPI cai nesse caminho sozinho. É de propósito: uma conexão só não justifica
 # tocar no Postgres compartilhado do n8n/typebot, e o par volume+stack é isolado e fácil de
 # salvar.
@@ -42,7 +42,7 @@ x-logging: &logging
 services:
   wuzapi:
     logging: *logging
-    image: asternic/wuzapi:1.0.9
+    image: asternic/wuzapi:1.1.2@sha256:d63441968c1588ba2e40d3ef16d544b267ed454a5de1e20754a2d12fd0202b7d
     environment:
       WUZAPI_ADMIN_TOKEN: ${WUZAPI_ADMIN_TOKEN:?WUZAPI_ADMIN_TOKEN obrigatorio}
       WUZAPI_GLOBAL_ENCRYPTION_KEY: ${WUZAPI_GLOBAL_ENCRYPTION_KEY:?WUZAPI_GLOBAL_ENCRYPTION_KEY obrigatorio}
