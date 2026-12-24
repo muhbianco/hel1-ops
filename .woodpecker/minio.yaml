@@ -1,0 +1,21 @@
+# Imagem muhrilobianco/minio: MinIO do fork da Chainguard, compilado do código com o nosso remendo (minio/README.md).
+# Só constrói e envia. Trocar a versão no ar é passo à parte: stack `minio` no Portainer e compose.override.yml do muchat.
+when:
+  - event: push
+    branch: main
+    path:
+      include: [minio/**, .woodpecker/minio.yaml]
+
+depends_on: [ci]
+
+steps:
+  build-push:
+    image: docker:29.8.1-cli
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /root/.docker/config.json:/root/.docker/config.json:ro
+    commands:
+      - TAG=$(sed -n 's/^ARG MINIO_TAG=//p' minio/Dockerfile)-$(sed -n 's/^ARG MB_REV=//p' minio/Dockerfile)
+      - docker build --pull --label org.opencontainers.image.revision=${CI_COMMIT_SHA} -t muhrilobianco/minio:$${TAG} minio
+      - docker push --quiet muhrilobianco/minio:$${TAG}
+      - docker image inspect --format '{{index .RepoDigests 0}}' muhrilobianco/minio:$${TAG}

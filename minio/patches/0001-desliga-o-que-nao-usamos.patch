@@ -1,0 +1,95 @@
+diff --git a/cmd/bucket-handlers.go b/cmd/bucket-handlers.go
+index be76321c..94f29964 100644
+--- a/cmd/bucket-handlers.go
++++ b/cmd/bucket-handlers.go
+@@ -513,6 +513,18 @@ func (api objectAPIHandlers) DeleteMultipleObjectsHandler(w http.ResponseWriter,
+ 			}
+ 			continue
+ 		}
++		// MuhBianco: the bulk delete below also runs for the names it has marked as invalid, and
++		// "a/../../other-bucket/key" reaches another bucket.
++		if object.ObjectName == "" || !IsValidObjectPrefix(object.ObjectName) {
++			apiErr := errorCodes.ToAPIErr(ErrInvalidObjectName)
++			deleteResults[index].errInfo = DeleteError{
++				Code:      apiErr.Code,
++				Message:   apiErr.Description,
++				Key:       object.ObjectName,
++				VersionID: object.VersionID,
++			}
++			continue
++		}
+ 		if object.VersionID != "" && object.VersionID != nullVersionID {
+ 			if _, err := uuid.Parse(object.VersionID); err != nil {
+ 				apiErr := errorCodes.ToAPIErr(ErrNoSuchVersion)
+@@ -1014,6 +1026,13 @@ func (api objectAPIHandlers) PostPolicyBucketHandler(w http.ResponseWriter, r *h
+ 		headerLen += int64(len(name)) + int64(len(fileName))
+ 		if name != "file" {
+ 			if http.CanonicalHeaderKey(name) == http.CanonicalHeaderKey("x-minio-fanout-list") {
++				// MuhBianco: fan-out is off. The list is read without a limit before the signature
++				// check, and its keys are never matched against the POST policy.
++				if !postPolicyFanOutEnabled {
++					part.Close()
++					writeErrorResponse(ctx, w, errorCodes.ToAPIErr(ErrNotImplemented), r.URL)
++					return
++				}
+ 				dec := json.NewDecoder(part)
+ 
+ 				// while the array contains values
+diff --git a/cmd/object-api-input-checks.go b/cmd/object-api-input-checks.go
+index 9c8b213e..91ba0a35 100644
+--- a/cmd/object-api-input-checks.go
++++ b/cmd/object-api-input-checks.go
+@@ -106,8 +106,9 @@ func checkNewMultipartArgs(ctx context.Context, bucket, object string) error {
+ }
+ 
+ func checkMultipartObjectArgs(ctx context.Context, bucket, object, uploadID string) error {
+-	_, err := base64.RawURLEncoding.DecodeString(uploadID)
+-	if err != nil {
++	decoded, err := base64.RawURLEncoding.DecodeString(uploadID)
++	// MuhBianco: the decoded id becomes part of a path (getUploadIDDir), so it can't carry a separator.
++	if err != nil || strings.ContainsAny(string(decoded), "/\\") || strings.Contains(string(decoded), "..") {
+ 		return MalformedUploadID{
+ 			UploadID: uploadID,
+ 		}
+diff --git a/cmd/object-handlers.go b/cmd/object-handlers.go
+index 577c803f..9d9b1e18 100644
+--- a/cmd/object-handlers.go
++++ b/cmd/object-handlers.go
+@@ -96,6 +96,9 @@ func setHeadGetRespHeaders(w http.ResponseWriter, reqParams url.Values) {
+ 	}
+ }
+ 
++// s3SelectEnabled turns SelectObjectContent on (MuhBianco: off).
++var s3SelectEnabled = false
++
+ // SelectObjectContentHandler - GET Object?select
+ // ----------
+ // This implementation of the GET operation retrieves object content based
+@@ -106,6 +109,13 @@ func (api objectAPIHandlers) SelectObjectContentHandler(w http.ResponseWriter, r
+ 
+ 	defer logger.AuditLog(ctx, w, r, mustGetClaimsFromToken(r))
+ 
++	// MuhBianco: S3 Select is off. Nothing here uses it, anonymous readers can call it on public
++	// objects, and a JSON line has no size limit.
++	if !s3SelectEnabled {
++		writeErrorResponse(ctx, w, errorCodes.ToAPIErr(ErrNotImplemented), r.URL)
++		return
++	}
++
+ 	// Fetch object stat info.
+ 	objectAPI := api.ObjectAPI()
+ 	if objectAPI == nil {
+diff --git a/cmd/post-policy-fan-out.go b/cmd/post-policy-fan-out.go
+index 0d366e67..33a680ff 100644
+--- a/cmd/post-policy-fan-out.go
++++ b/cmd/post-policy-fan-out.go
+@@ -31,6 +31,9 @@ import (
+ 	"github.com/minio/minio-go/v7/pkg/tags"
+ )
+ 
++// postPolicyFanOutEnabled turns the x-minio-fanout-list form field on (MuhBianco: off).
++var postPolicyFanOutEnabled = false
++
+ type fanOutOptions struct {
+ 	Kind     crypto.Type
+ 	KeyID    string
