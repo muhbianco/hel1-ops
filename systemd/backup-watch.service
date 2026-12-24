@@ -1,0 +1,24 @@
+[Unit]
+Description=Avisa por e-mail quando um backup da noite falhou ou não rodou
+Documentation=https://github.com/muhbianco/hel1-ops/blob/main/docs/backup-muhbianco.md
+After=network-online.target docker.service
+Wants=network-online.target
+# Se o e-mail não sair ou um backup ainda estiver rodando, tenta de novo a cada 15 minutos, por 10 horas.
+StartLimitIntervalSec=12h
+StartLimitBurst=40
+
+[Service]
+Type=oneshot
+# -I: nada do diretório atual nem de variável de ambiente entra no caminho de import.
+ExecStart=/usr/bin/python3 -I /usr/src/hel1-ops/alerts/backup_watch.py
+Restart=on-failure
+RestartSec=15min
+TimeoutStartSec=4min
+Nice=10
+# Root só por causa do socket do Docker e do journal; o host fica somente leitura.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal

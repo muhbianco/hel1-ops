@@ -6,9 +6,7 @@ import importlib.util
 import json
 import pathlib
 import sys
-import threading
 from datetime import UTC, datetime, timedelta
-from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
@@ -18,6 +16,7 @@ assert _spec and _spec.loader
 watch = importlib.util.module_from_spec(_spec)
 sys.modules["wuzapi_watch"] = watch  # dataclasses com anotação em texto procuram o módulo aqui
 _spec.loader.exec_module(watch)
+common = sys.modules["alerts.common"]
 
 T0 = datetime(2026, 12, 24, 20, 42, tzinfo=UTC)
 STEP = timedelta(minutes=5)
@@ -339,6 +338,7 @@ class World:
                 return world.now
 
         monkeypatch.setattr(watch, "docker", self.docker)
+        monkeypatch.setattr(common, "docker", self.docker)
         monkeypatch.setattr(watch, "datetime", Clock)
 
     def user(self, **fields: object) -> None:
@@ -430,7 +430,7 @@ def test_failed_mail_makes_the_unit_fail_and_is_tried_again(world: World):
 
     def broken(mail: watch.Mail) -> None:
         tries.append(mail)
-        raise watch.WatchError("n8n fora")
+        raise watch.AlertError("n8n fora")
 
     assert world.rounds(4, deliver=broken) == [0, 1, 1, 1]
     assert len(tries) == 3
@@ -488,104 +488,9 @@ def test_rehearsal_cannot_touch_the_real_state():
 
 
 def test_dry_run_does_not_take_the_lock(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(watch, "docker", FakeDocker())
+    fake = FakeDocker()
+    monkeypatch.setattr(watch, "docker", fake)
+    monkeypatch.setattr(common, "docker", fake)
     state = tmp_path / "x" / "state.json"
     assert watch.main(["--dry-run", "--instance", "ensaio=wz-lab", "--state", str(state)]) == 0
     assert not state.parent.exists()
-
-
-# ------------------------------------------------------------------ webhook
-
-
-class Hook(BaseHTTPRequestHandler):
-    answer: tuple[int, dict[str, str], bytes] = (200, {}, b"")
-    raw: bytes = b""
-    seen: list = []
-
-    def do_POST(self) -> None:
-        body = self.rfile.read(int(self.headers["Content-Length"]))
-        Hook.seen.append((self.path, self.headers["Authorization"], json.loads(body)))
-        self.reply(*Hook.answer)
-
-    def do_GET(self) -> None:
-        Hook.seen.append((self.path, self.headers["Authorization"], None))
-        self.reply(200, {}, b'{"ok": true}')
-
-    def reply(self, status: int, headers: dict[str, str], body: bytes) -> None:
-        if Hook.raw:
-            self.wfile.write(Hook.raw)
-            return
-        self.send_response(status)
-        for name, value in headers.items():
-            self.send_header(name, value)
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, *args: object) -> None:
-        return
-
-
-@pytest.fixture
-def hook(monkeypatch: pytest.MonkeyPatch):
-    server = HTTPServer(("127.0.0.1", 0), Hook)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    Hook.seen, Hook.raw = [], b""
-    settings = {
-        "EMAIL_WEBHOOK_URL": f"http://127.0.0.1:{server.server_port}/webhook/x",
-        "EMAIL_WEBHOOK_SECRET": "senha",
-        "ADMIN_ALERT_EMAIL": "dono@caixa.dev",
-    }
-    monkeypatch.setattr(watch, "mail_settings", lambda: settings)
-    yield Hook
-    server.shutdown()
-    server.server_close()
-
-
-def test_send_posts_what_the_n8n_flow_validates(hook):
-    hook.answer = (200, {}, b'{"ok": true}')
-    watch.send(watch.Mail("assunto", "corpo"))
-    [(path, auth, body)] = hook.seen
-    assert (path, auth) == ("/webhook/x", "senha")
-    assert body == {"type": "admin_alert", "to": "dono@caixa.dev", "subject": "assunto", "body_text": "corpo"}
-
-
-@pytest.mark.parametrize(
-    "answer",
-    [
-        (400, {}, b'{"ok": false}'),
-        (500, {}, b""),
-        (200, {}, b""),
-        (200, {}, b"<html>"),
-        (200, {}, b"[]"),
-        (302, {"Location": "/outro"}, b""),
-    ],
-)
-def test_anything_but_a_confirmation_is_a_failure(hook, answer):
-    hook.answer = answer
-    with pytest.raises(watch.WatchError) as failure:
-        watch.send(watch.Mail("a", "b"))
-    assert "senha" not in str(failure.value)
-    assert len(hook.seen) == 1, "não segue redirecionamento"
-
-
-@pytest.mark.parametrize(
-    "raw", [b"lixo\r\n\r\n", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nff\r\n{"]
-)
-def test_a_broken_answer_is_a_failure_not_a_crash(hook, raw: bytes):
-    hook.raw = raw
-    with pytest.raises(watch.WatchError):
-        watch.send(watch.Mail("a", "b"))
-
-
-@pytest.mark.parametrize(
-    "env",
-    [
-        [],
-        ["EMAIL_WEBHOOK_URL=http://x", "EMAIL_WEBHOOK_SECRET=s", "ADMIN_ALERT_EMAIL=a@b"],
-        ["EMAIL_WEBHOOK_URL=https://x", "EMAIL_WEBHOOK_SECRET=s", "ADMIN_ALERT_EMAIL="],
-    ],
-)
-def test_incomplete_mail_settings_fail_loudly(monkeypatch: pytest.MonkeyPatch, env: list[str]):
-    monkeypatch.setattr(watch, "docker", lambda *args, **kwargs: json.dumps(env))
-    with pytest.raises(watch.WatchError):
-        watch.mail_settings()

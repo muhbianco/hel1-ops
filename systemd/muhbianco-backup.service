@@ -10,7 +10,7 @@ ExecStart=/usr/src/hel1-ops/scripts/backup-muhbianco.sh
 # O script já usa nice/ionice no que pesa; isto cobre o resto do processo.
 Nice=19
 IOSchedulingClass=idle
-# Falha de backup não pode passar em silêncio: fica no journal com o código de saída.
+# Falha de backup não pode passar em silêncio: fica no journal, e o backup-watch avisa por e-mail.
 StandardOutput=journal
 StandardError=journal
 TimeoutStartSec=60min

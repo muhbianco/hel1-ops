@@ -13,13 +13,14 @@ steps:
         scripts/backup-muhbianco-restore-test.sh
         scripts/set-backup-credentials-muhbianco.sh scripts/install-backup-muhbianco.sh
         traefik/apply.sh wuzapi/install-watch.sh
+        alerts/install-backup-watch.sh
 
   ruff:
     image: python:3.12-slim
     commands:
       - pip install --quiet --disable-pip-version-check ruff==0.16.0
-      - ruff check scripts traefik wuzapi
-      - ruff format --check scripts traefik wuzapi
+      - ruff check scripts traefik wuzapi alerts
+      - ruff format --check scripts traefik wuzapi alerts
 
   # `needed_vars` decide se um deploy roda: errar ali para a producao inteira. Um bug de
   # parser dela ja abortou deploy que teria funcionado, entao virou o primeiro teste do repo.
@@ -29,4 +30,4 @@ steps:
     image: python:3.12-slim
     commands:
       - pip install --quiet --disable-pip-version-check pytest==8.4.2
-      - python -m pytest -q scripts/tests traefik wuzapi
+      - python -m pytest -q scripts/tests traefik wuzapi alerts

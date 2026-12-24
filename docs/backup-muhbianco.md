@@ -87,6 +87,34 @@ Antes disso, no painel do Backblaze:
 sozinho; se o servidor morrer — o cenário do backup — e a senha só existir nele, os arquivos viram
 lixo cifrado. Guarde uma cópia no gerenciador de senhas.
 
+## Aviso de falha
+
+`alerts/backup_watch.py` roda todo dia às 11:00 UTC (8h em Brasília), pelo `backup-watch.timer`, e confere os
+**dois** backups, o da plataforma e o das lojas. Com tudo certo não manda nada. Manda e-mail para o
+`ADMIN_ALERT_EMAIL` da api-agents quando:
+
+- uma peça falhou, o job passou do tempo ou parou no meio;
+- o job não rodou (timer desligado, servidor fora na hora);
+- subiu tudo, mas o registro de sucesso não gravou.
+
+O aviso volta todo dia enquanto durar. Se o e-mail não sair, ou se um backup ainda estiver rodando, tenta de
+novo a cada 15 minutos, por 10 horas; depois, só no dia seguinte. Também confere 2 horas depois de um boot. Não
+cobre a hel1 inteira fora do ar nem o n8n fora, porque o e-mail sai por ele.
+
+**Só a rodada completa conta.** `DRY_RUN=1` e `PECAS=mongo` não mexem no `last-success`. Depois de consertar uma
+peça, rode tudo de novo (`systemctl start muhbianco-backup.service`), senão o aviso continua.
+
+```bash
+cd /usr/src/hel1-ops && git pull --ff-only           # o push NÃO atualiza a hel1
+bash alerts/install-backup-watch.sh
+python3 -I alerts/backup_watch.py --dry-run          # resultado agora, sem enviar
+python3 -I alerts/backup_watch.py --rehearse ensaio --state /nao/existe   # manda um e-mail [TESTE]
+systemctl disable --now backup-watch.timer           # desliga o aviso
+```
+
+Peça nova no backup da plataforma: acrescentar em `JOBS` (um teste cobra). O backup das lojas mora em outro
+repo: se mudar o horário, o limite de tempo ou as peças dele, acertar `JOBS` à mão.
+
 ## Restore
 
 **Ensaio automático (mensal):** `bash scripts/backup-muhbianco-restore-test.sh` roda três ensaios

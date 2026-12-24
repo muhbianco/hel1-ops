@@ -1,0 +1,12 @@
+[Unit]
+Description=Confere todo dia se os backups da noite terminaram
+
+[Timer]
+# 8h em Brasília: o aviso chega de manhã, e dá tempo do backup atrasado de um servidor que religou.
+OnCalendar=*-*-* 11:00:00 UTC
+# No lugar de Persistent, que num boot conferiria antes de o backup atrasado rodar.
+OnBootSec=2h
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

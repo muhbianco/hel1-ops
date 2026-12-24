@@ -17,9 +17,8 @@ Regras:
 - sessão de cliente encerrada pela API ou apagada não é queda. Nas declaradas é: os robôs param igual;
 - nenhum token, telefone ou senha sai deste processo: nem no e-mail, nem no log, nem no arquivo de estado.
 
-O e-mail sai pelo fluxo do n8n que a api-agents já usa. URL, senha e destinatário são lidos a cada rodada
-da spec do serviço dela: trocar a senha lá não deixa uma cópia velha aqui, e se faltar algo o unit falha
-na hora, e não no dia da queda.
+O e-mail sai por `alerts/common.py`. A configuração dele é conferida a cada rodada: se faltar algo, o unit
+falha na hora, e não no dia da queda.
 
 Não cobre a hel1 inteira fora do ar, o Docker parado, nem o n8n fora.
 
@@ -33,23 +32,21 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import fcntl
-import http.client
 import json
 import os
 import pathlib
 import re
-import subprocess
 import sys
 import tempfile
-import urllib.error
-import urllib.parse
-import urllib.request
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
-BRT = ZoneInfo("America/Sao_Paulo")
+# Com `-I` o Python não procura módulos ao lado do script; a raiz do checkout entra à mão.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+
+from alerts.common import AlertError, Mail, brt, docker, mail_settings, send  # noqa: E402
+
 STRIKES_TO_ALERT = 2
 GOOD_TO_CLEAR = 2
 MIN_DOWN = timedelta(minutes=4)
@@ -59,9 +56,6 @@ MAX_REMINDERS = 5
 MAX_ITEMS_PER_MAIL = 20
 LOG_TAIL = 5000
 LOG_LOOKBACK = timedelta(minutes=15)
-DOCKER_TIMEOUT = 15
-MAIL_TIMEOUT = 25
-MAIL_SERVICE = "api-agents_api_agents"
 STATE_FILE = pathlib.Path("/var/lib/wuzapi-watch/state.json")
 # tmpfs: trava e reserva do estado. Sem ela, disco cheio faria a contagem recomeçar a cada rodada
 # (e o alerta nunca sair) ou o mesmo e-mail se repetir a cada 5 minutos.
@@ -190,10 +184,6 @@ API_ENDED = re.compile(r"(?:Logged out|Disconnection successfull) jid=(\S+)")
 CONNECTING = re.compile(r"Starting websocket connection to Whatsapp jid=(\S+)")
 
 
-class WatchError(Exception):
-    """Falha de leitura ou de envio, com texto que pode ir para o log."""
-
-
 @dataclasses.dataclass(frozen=True)
 class Reading:
     """Uma leitura. `key` é estável entre rodadas; `label` é o que vai no e-mail."""
@@ -225,12 +215,6 @@ class Entry:
     sent: int = 0
     sent_at: str = ""
     last_alert: str = ""  # sobrevive à volta, para a sessão que oscila não encher a caixa
-
-
-@dataclasses.dataclass(frozen=True)
-class Mail:
-    subject: str
-    body: str
 
 
 # ------------------------------------------------------------------ regras (sem I/O)
@@ -358,10 +342,6 @@ def clean_label(value: object) -> str:
     return re.sub(r"[^\w .@+…-]", "", text).strip()[:60] or "sem nome"
 
 
-def brt(iso: str) -> str:
-    return datetime.fromisoformat(iso).astimezone(BRT).strftime("%d/%m às %Hh%M")
-
-
 def compose(entries: dict[str, Entry], keys: list[str], *, back: bool, prefix: str = "") -> Mail:
     items = [entries[k] for k in keys]
     services = all("/" not in k for k in keys)
@@ -406,26 +386,6 @@ def compose(entries: dict[str, Entry], keys: list[str], *, back: bool, prefix: s
 # ------------------------------------------------------------------ Docker e WuzAPI
 
 
-def docker(*args: str, stdin: str | None = None) -> str:
-    """stdout do `docker`. O erro traz só o subcomando: o resto da linha pode ter dado sensível."""
-    try:
-        done = subprocess.run(
-            ["docker", *args],
-            input=stdin,
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=DOCKER_TIMEOUT,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise WatchError(f"docker {args[0]}: {type(exc).__name__}") from None
-    if done.returncode != 0:
-        raise WatchError(f"docker {args[0]}: saiu com {done.returncode}")
-    # `docker logs` devolve o stderr do container no stderr.
-    return done.stdout + (done.stderr if args[0] == "logs" else "")
-
-
 def container_of(service: str) -> str:
     out = docker("ps", "-q", "--filter", f"label=com.docker.swarm.service.name={service}")
     return (out.split() or [""])[0]
@@ -440,7 +400,7 @@ def list_users(container: str) -> list[dict[str, Any]]:
     settings = dict(item.split("=", 1) for item in env if "=" in item)
     token = settings.get("WUZAPI_ADMIN_TOKEN", "")
     if not token or "\n" in token:
-        raise WatchError("container sem WUZAPI_ADMIN_TOKEN")
+        raise AlertError("container sem WUZAPI_ADMIN_TOKEN")
     port = settings.get("WUZAPI_PORT", "8080")
     # A senha entra pelo stdin: em argv, qualquer processo do host leria no `ps`.
     config = "\n".join(
@@ -456,9 +416,9 @@ def list_users(container: str) -> list[dict[str, Any]]:
     try:
         users = json.loads(raw)["data"]
     except (ValueError, KeyError, TypeError):
-        raise WatchError("/admin/users respondeu em formato inesperado") from None
+        raise AlertError("/admin/users respondeu em formato inesperado") from None
     if not isinstance(users, list) or not all(isinstance(u, dict) and u.get("id") for u in users):
-        raise WatchError("/admin/users respondeu em formato inesperado")
+        raise AlertError("/admin/users respondeu em formato inesperado")
     return users
 
 
@@ -476,7 +436,7 @@ def observe(
         if not container:
             return [dataclasses.replace(whole, ok=False, cause="off")], False
         users = list_users(container)
-    except WatchError as exc:
+    except AlertError as exc:
         print(f"{name}: {exc}", file=sys.stderr)
         return [dataclasses.replace(whole, ok=False, cause="outage")], False
 
@@ -507,7 +467,7 @@ def observe(
         ]
         try:
             log = read_log(container, min([*starts, now]) - LOG_LOOKBACK)
-        except WatchError as exc:
+        except AlertError as exc:
             print(f"{name}: {exc}", file=sys.stderr)
     readings = [whole]
     for r, jid in found:
@@ -518,62 +478,6 @@ def observe(
 
 def is_up(user: dict[str, Any]) -> bool:
     return user.get("loggedIn") is True and user.get("connected") is True
-
-
-# ------------------------------------------------------------------ e-mail
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Um POST redirecionado vira GET e volta 200 sem ter enviado nada, levando a senha junto."""
-
-    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
-        return None
-
-
-def mail_settings() -> dict[str, str]:
-    env = json.loads(
-        docker("service", "inspect", "-f", "{{json .Spec.TaskTemplate.ContainerSpec.Env}}", MAIL_SERVICE)
-    )
-    settings = dict(item.split("=", 1) for item in env or [] if "=" in item)
-    wanted = ("EMAIL_WEBHOOK_URL", "EMAIL_WEBHOOK_SECRET", "ADMIN_ALERT_EMAIL")
-    missing = [k for k in wanted if not settings.get(k, "").strip()]
-    if missing:
-        raise WatchError(f"{MAIL_SERVICE} sem {', '.join(missing)}")
-    if urllib.parse.urlsplit(settings["EMAIL_WEBHOOK_URL"].strip()).scheme != "https":
-        raise WatchError("EMAIL_WEBHOOK_URL não é https")
-    return {k: settings[k].strip() for k in wanted}
-
-
-def send(mail: Mail) -> None:
-    """Levanta WatchError se o n8n não confirmou. Ele só responde `ok` depois que o SMTP aceitou."""
-    settings = mail_settings()
-    request = urllib.request.Request(
-        settings["EMAIL_WEBHOOK_URL"],
-        data=json.dumps(
-            {
-                "type": "admin_alert",
-                "to": settings["ADMIN_ALERT_EMAIL"],
-                "subject": mail.subject,
-                "body_text": mail.body,
-            }
-        ).encode(),
-        headers={
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "Authorization": settings["EMAIL_WEBHOOK_SECRET"],
-            "User-Agent": "wuzapi-watch",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.build_opener(NoRedirect).open(request, timeout=MAIL_TIMEOUT) as response:
-            answer = json.loads(response.read(4096))
-    except urllib.error.HTTPError as exc:
-        raise WatchError(f"o webhook de e-mail respondeu {exc.code}") from None
-    except (OSError, ValueError, http.client.HTTPException) as exc:
-        raise WatchError(f"o webhook de e-mail falhou: {type(exc).__name__}") from None
-    if not isinstance(answer, dict) or answer.get("ok") is not True:
-        raise WatchError("o webhook de e-mail não confirmou o envio")
 
 
 # ------------------------------------------------------------------ estado
@@ -656,7 +560,7 @@ def run(
     failed = 0
     try:
         mail_settings()
-    except WatchError as exc:
+    except AlertError as exc:
         print(f"o e-mail do alerta não está configurado: {exc}", file=sys.stderr)
         failed = 1
     for keys, is_back in ((down, False), (back, True)):
@@ -668,7 +572,7 @@ def run(
             continue
         try:
             deliver(mail)
-        except WatchError as exc:
+        except AlertError as exc:
             print(f"e-mail não saiu ({exc}); tento de novo na próxima rodada", file=sys.stderr)
             failed = 1
             continue
@@ -715,7 +619,7 @@ def main(argv: list[str] | None = None) -> int:
                 print("outra verificação em andamento", file=sys.stderr)
                 return 1
             return run(instances, args.state, spare, prefix=args.prefix)
-    except WatchError as exc:
+    except AlertError as exc:
         print(f"falhou: {exc}", file=sys.stderr)
         return 1
 

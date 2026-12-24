@@ -20,6 +20,9 @@
 # 2. **Os dados do Chatwoot moram no pgvector.** Não é engano de leitura: o container `pgvector`
 #    hospeda `api_agents_kb` (a KB do agente, com embeddings) e também o Postgres do Chatwoot.
 #
+# As peças rodam como `peca || …`, e isso desliga o `set -e` dentro delas: cada comando que pode falhar
+# precisa do seu `|| return 1`. Sem ele, um tar cortado no meio subia e contava como sucesso.
+#
 # O que NÃO entra aqui, de propósito:
 #   - `gazettes` e `emissao-nf` no MinIO: não são da plataforma MuhBianco.
 #   - Redis: efêmero por desenho (fila e cache; o outbox garante reentrega).
@@ -29,7 +32,8 @@ ENV_BACKUP="${ENV_BACKUP:-/root/.muhbianco-backup-b2.env}"
 AWS_IMAGE="${AWS_IMAGE:-amazon/aws-cli:2.37.1}"
 ESTADO="${ESTADO:-/var/lib/muhbianco-backup}"
 DRY_RUN="${DRY_RUN:-0}"
-PECAS="${PECAS:-mariadb postgres pgvector mongo ytfamily wuzapi arquivos artefatos}"
+PECAS_TODAS="mariadb postgres pgvector mongo ytfamily wuzapi arquivos artefatos"
+PECAS="${PECAS:-$PECAS_TODAS}"
 
 VOLUMES_DIR="${VOLUMES_DIR:-/var/lib/docker/volumes}"
 STOAT_DIR="${STOAT_DIR:-/usr/src/stoat}"
@@ -110,21 +114,23 @@ enviar() {
   fi
 
   aws_s3 "$arquivo" "$nome" s3 cp "/tmp/$nome" \
-    "s3://${MUHBIANCO_BACKUP_BUCKET}/daily/${prefixo}/${nome}" --only-show-errors
+    "s3://${MUHBIANCO_BACKUP_BUCKET}/daily/${prefixo}/${nome}" --only-show-errors || return 1
   remoto="$(aws_s3 "$arquivo" "$nome" s3api head-object \
     --bucket "$MUHBIANCO_BACKUP_BUCKET" --key "daily/${prefixo}/${nome}" \
     --query ContentLength --output text | tr -d '\r')"
   [ "$remoto" = "$tamanho" ] || {
     echo "tamanho no bucket ($remoto) difere do local ($tamanho)" >&2; return 1; }
   echo "      daily/${prefixo}/${nome} confere ($tamanho bytes)"
+  ENVIADOS+=("daily/${prefixo}/${nome} ${tamanho}")
 
   if [ "$(date -u +%u)" = "7" ]; then
     aws_s3 "$arquivo" "$nome" s3 cp \
       "s3://${MUHBIANCO_BACKUP_BUCKET}/daily/${prefixo}/${nome}" \
-      "s3://${MUHBIANCO_BACKUP_BUCKET}/weekly/${prefixo}/${nome}" --only-show-errors
+      "s3://${MUHBIANCO_BACKUP_BUCKET}/weekly/${prefixo}/${nome}" --only-show-errors || {
+        echo "a cópia semanal de ${nome} falhou (a diária subiu)" >&2; return 1; }
     echo "      weekly/${prefixo}/${nome} (domingo)"
+    ENVIADOS+=("weekly/${prefixo}/${nome}")
   fi
-  ENVIADOS+=("daily/${prefixo}/${nome} ${tamanho}")
 }
 
 # Fecha o ciclo de um dump SQL: comprime, cifra, decifra de volta conferindo a marca, envia.
@@ -133,7 +139,7 @@ fechar_sql() {
   tail -c 300 "$bruto" | grep -q "$marca" || {
     echo "dump sem marca de conclusão ($marca)" >&2; return 1; }
   echo "      $(stat -c %s "$bruto") bytes"
-  nice -n 19 zstd -9 -q -c "$bruto" | cifrar "$cifrado"
+  nice -n 19 zstd -9 -q -c "$bruto" | cifrar "$cifrado" || return 1
   decifrar "$cifrado" | zstd -d -q -c | tail -c 300 | grep -q "$marca" || {
     echo "o dump cifrado não volta íntegro; nada foi enviado" >&2; return 1; }
   rm -f "$bruto"
@@ -193,10 +199,11 @@ peca_mongo() {
     [ -s "$dir/${db}.archive" ] || { echo "mongodump de $db veio vazio" >&2; return 1; }
   done
 
-  tar -C "$dir" -cf "$bruto" .
-  nice -n 19 zstd -9 -q -c "$bruto" | cifrar "$cifrado"
+  tar -C "$dir" -cf "$bruto" . || return 1
+  nice -n 19 zstd -9 -q -c "$bruto" | cifrar "$cifrado" || return 1
   local itens
-  itens="$(decifrar "$cifrado" | zstd -d -q -c | tar -tf - | wc -l)"
+  itens="$(decifrar "$cifrado" | zstd -d -q -c | tar -tf - | wc -l)" || {
+    echo "o arquivo do mongo não volta íntegro; nada foi enviado" >&2; return 1; }
   [ "$itens" -gt 0 ] || { echo "o arquivo do mongo volta vazio" >&2; return 1; }
   echo "      $itens arquivos conferidos"
   rm -rf "$bruto" "$dir"
@@ -362,21 +369,30 @@ enviar_wuzapi() {
 tar_grupo() {
   local nome="$1" base="$2"; shift 2
   local cifrado="$TMP/${nome}-${CARIMBO}.tar.zst.gpg"
-  local existentes=() alvo excluir=()
+  local existentes=() ausentes=() alvo excluir=() estados itens
   for alvo in ${EXCLUIR:-}; do excluir+=("--exclude=$alvo"); done
   for alvo in "$@"; do
-    [ -e "$base/$alvo" ] && existentes+=("$alvo")
+    if [ -e "$base/$alvo" ]; then existentes+=("$alvo"); else ausentes+=("$alvo"); fi
   done
   [ ${#existentes[@]} -gt 0 ] || { echo "nada a empacotar em $base para $nome" >&2; return 1; }
 
   echo "[arquivos] $nome: ${existentes[*]}"
   nice -n 19 ionice -c3 tar -C "$base" "${excluir[@]}" -cf - "${existentes[@]}" \
     | nice -n 19 zstd -9 -q -c | cifrar "$cifrado"
-  local itens
-  itens="$(decifrar "$cifrado" | zstd -d -q -c | tar -tf - | wc -l)"
+  estados=("${PIPESTATUS[@]}")
+  # O tar sai com 1 quando um arquivo muda durante a leitura, o que é normal com o serviço de pé.
+  # Acima disso ele parou no meio.
+  if [ "${estados[0]}" -gt 1 ] || [ "${estados[1]}" -ne 0 ] || [ "${estados[2]}" -ne 0 ]; then
+    echo "o tar de $nome não terminou (${estados[*]}); nada foi enviado" >&2; return 1
+  fi
+  itens="$(decifrar "$cifrado" | zstd -d -q -c | tar -tf - | wc -l)" || {
+    echo "o tar de $nome não volta íntegro; nada foi enviado" >&2; return 1; }
   [ "$itens" -gt 0 ] || { echo "o tar de $nome volta vazio" >&2; return 1; }
   echo "      $itens itens conferidos"
-  enviar "$cifrado" "arquivos"
+  enviar "$cifrado" "arquivos" || return 1
+  # O que existe já subiu, mas pasta que sumiu não pode virar backup "completo".
+  [ ${#ausentes[@]} -eq 0 ] || {
+    echo "não existe em $base: ${ausentes[*]}" >&2; return 1; }
 }
 
 peca_arquivos() {
@@ -422,7 +438,8 @@ peca_artefatos() {
     -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_DEFAULT_REGION \
     -v "$origem:/src:ro" \
     "$AWS_IMAGE" --endpoint-url "$MUHBIANCO_BACKUP_ENDPOINT" \
-    s3 sync /src "s3://${MUHBIANCO_BACKUP_BUCKET}/artefatos/muchat-download/" --only-show-errors
+    s3 sync /src "s3://${MUHBIANCO_BACKUP_BUCKET}/artefatos/muchat-download/" --only-show-errors || {
+      echo "a sincronização do feed falhou" >&2; return 1; }
 
   # Conferência possível para um sync: o bucket não pode ter menos arquivos que o servidor.
   locais="$(find "$origem" -type f | wc -l)"
@@ -452,6 +469,17 @@ if [ ${#FALHAS[@]} -gt 0 ]; then
   exit 1
 fi
 
+# O `last-success` quer dizer "a plataforma inteira subiu": é o que o backup-watch confere de manhã.
+if [ "$DRY_RUN" = "1" ] || [ "$PECAS" != "$PECAS_TODAS" ]; then
+  echo "pronto. Ensaio ou rodada parcial: não conta como o backup da noite."
+  exit 0
+fi
+
+# Num temporário e depois `mv`: disco cheio não pode apagar o registro do último backup bom.
 mkdir -p "$ESTADO"
-printf '%s %s\n' "$CARIMBO" "${ENVIADOS[*]}" >"$ESTADO/last-success"
+if ! { printf '%s %s\n' "$CARIMBO" "${ENVIADOS[*]}" >"$ESTADO/.last-success.novo" \
+       && mv "$ESTADO/.last-success.novo" "$ESTADO/last-success"; }; then
+  echo "SEM REGISTRO: tudo subiu, mas não gravei $ESTADO/last-success" >&2
+  exit 1
+fi
 echo "pronto."
