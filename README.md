@@ -108,6 +108,18 @@ python3 scripts/portainer-stack-update.py --stack woodpecker --yaml woodpecker/d
 python3 scripts/portainer-stack-update.py --stack woodpecker --yaml woodpecker/docker-stack.yml
 ```
 
+## Trocar a versão do Woodpecker ou reiniciar a hel1
+
+1. Esperar a fila zerar: nada rodando, na espera ou aguardando dependência. Cortar um pipeline no meio já soltou
+   um deploy sem o resultado dos testes (24/12/2026).
+2. Desde a 3.21, **a pausa da fila sobrevive ao reinício**. Quem pausar precisa retomar depois (Admin → Queue),
+   senão todo push fica parado em silêncio.
+3. Na troca de versão, subir o server primeiro e o agent só com ele saudável: o agent que não acha o server cai, e
+   o Swarm desfaz a troca dele sozinho. Imagem sempre com digest, nunca a etiqueta `v3`, que muda.
+4. Conferir a versão que está rodando nos dois serviços, e não só o retorno do Portainer.
+
+"Repair" num repositório troca o segredo do webhook: um push durante o clique se perde. Não é passo de atualização.
+
 ## Rollback
 1. Preferido: `git revert <commit>` + push na branch de produção (produção continua = branch).
 2. Rápido (serviços): na hel1, `docker run --rm -v /var/run/docker.sock:/var/run/docker.sock

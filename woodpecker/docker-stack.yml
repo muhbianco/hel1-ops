@@ -31,7 +31,7 @@ x-logging: &logging
 services:
   server:
     logging: *logging
-    image: woodpeckerci/woodpecker-server:v3.18.1
+    image: woodpeckerci/woodpecker-server:v3.21.0@sha256:54000bd06b022dcac0b8fd987072c43766ed10b7643cf25ad9ff70af51196f08
     environment:
       WOODPECKER_HOST: https://ci.muhbianco.com.br
       WOODPECKER_GITHUB: "true"
@@ -95,7 +95,7 @@ services:
 
   agent:
     logging: *logging
-    image: woodpeckerci/woodpecker-agent:v3.18.1
+    image: woodpeckerci/woodpecker-agent:v3.21.0@sha256:9cf65859a977c20b44f27d4a1d69a5d1fcb2dfae21d2f6a08711f2b3cfac4e72
     environment:
       WOODPECKER_SERVER: woodpecker_server:9000
       WOODPECKER_AGENT_SECRET: ${WOODPECKER_AGENT_SECRET:?WOODPECKER_AGENT_SECRET obrigatorio}
